@@ -1,3 +1,5 @@
+/target/
+/bin/cloud-drives
 __pycache__/
 *.pyc
-/.venv/
+.pytest_cache/

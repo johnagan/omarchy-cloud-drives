@@ -1,6 +1,6 @@
 .pragma library
 
-// Formatters and static data for the Clouds Guacamole widget
+// Formatters and static data for the Cloud Drives widget
 
 function formatBytes(bytes) {
   var b = Number(bytes || 0)
@@ -183,6 +183,8 @@ function fileGlyph(name) {
 var ALL_PROVIDERS = [
   { id: "drive", name: "Google Drive", category: "Cloud storage", glyph: "󰊭", color: "#4285F4",
     authType: "oauth", defaultName: "GoogleDrive", authTag: "Own client · browser sign-in", customClient: true },
+  { id: "fastmail", name: "Fastmail", category: "Cloud storage", glyph: "󰇮", color: "#2153A3",
+    authType: "credentials", defaultName: "Fastmail", authTag: "Email & app password" },
   { id: "onedrive", name: "Microsoft OneDrive", category: "Cloud storage", glyph: "󰏊", color: "#0078D4",
     authType: "oauth", defaultName: "OneDrive", authTag: "Own client · browser sign-in", customClient: true },
   { id: "dropbox", name: "Dropbox", category: "Cloud storage", glyph: "\uf16b", color: "#0061FF",

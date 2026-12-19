@@ -1,0 +1,498 @@
+//! User configuration (~/.config/cloud-drives/config.json) and runtime state
+//! (~/.local/state/cloud-drives/state.json).
+
+use crate::{filters, log_warn, paths};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_FILTERS: &str = "\
+# Files and folders that are never synced between the cloud and folders kept local.
+# rclone filter syntax: https://rclone.org/filtering/
+# Changing this file makes the next sync of every folder a full (safe, non-deleting) resync.
+- .~lock.*#
+- ~$*
+- .~*
+- *.tmp
+- *.temp
+- *.swp
+- *.swx
+- *~
+- *.part
+- *.partial
+- *.crdownload
+- .DS_Store
+- ._*
+- Thumbs.db
+- desktop.ini
+- .directory
+- .Trash-*/**
+- .goutputstream-*
+# Obsidian keeps per-device window layout here; syncing it only produces conflicts
+- .obsidian/workspace*.json
+";
+
+pub const SETTABLE_KEYS: [&str; 9] = [
+    "mount_root",
+    "local_root",
+    "cache_max_size_gb",
+    "cache_max_age",
+    "cache_min_free_gb",
+    "sync_interval_min",
+    "work_offline",
+    "notifications",
+    "backup_days",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FolderSpec {
+    pub id: String,
+    pub path: String,
+    pub local: String,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub excludes: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RemoteConfig {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub stream: bool,
+    #[serde(default)]
+    pub mount_path: Option<String>,
+    #[serde(default)]
+    pub folders: Vec<FolderSpec>,
+    #[serde(default)]
+    pub hidden_hints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub version: u32,
+    pub mount_root: String,
+    pub local_root: String,
+    pub cache_max_size_gb: i64,
+    pub cache_max_age: String,
+    pub cache_min_free_gb: i64,
+    pub sync_interval_min: i64,
+    pub work_offline: bool,
+    pub notifications: bool,
+    pub backup_days: i64,
+    pub remotes: BTreeMap<String, RemoteConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            mount_root: "~/Cloud/Stream".to_string(),
+            local_root: "~/Cloud/Sync".to_string(),
+            cache_max_size_gb: 20,
+            cache_max_age: "720h".to_string(),
+            cache_min_free_gb: 5,
+            sync_interval_min: 5,
+            work_offline: false,
+            notifications: true,
+            backup_days: 30,
+            remotes: BTreeMap::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn settings_json(&self) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert("mount_root".into(), Value::String(self.mount_root.clone()));
+        m.insert("local_root".into(), Value::String(self.local_root.clone()));
+        m.insert("cache_max_size_gb".into(), Value::from(self.cache_max_size_gb));
+        m.insert("cache_max_age".into(), Value::String(self.cache_max_age.clone()));
+        m.insert("cache_min_free_gb".into(), Value::from(self.cache_min_free_gb));
+        m.insert("sync_interval_min".into(), Value::from(self.sync_interval_min));
+        m.insert("work_offline".into(), Value::Bool(self.work_offline));
+        m.insert("notifications".into(), Value::Bool(self.notifications));
+        m.insert("backup_days".into(), Value::from(self.backup_days));
+        m
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
+        let coerced = coerce(key, value)?;
+        match key {
+            "mount_root" => self.mount_root = coerced.as_str().unwrap().to_string(),
+            "local_root" => self.local_root = coerced.as_str().unwrap().to_string(),
+            "cache_max_size_gb" => self.cache_max_size_gb = coerced.as_i64().unwrap(),
+            "cache_max_age" => self.cache_max_age = coerced.as_str().unwrap().to_string(),
+            "cache_min_free_gb" => self.cache_min_free_gb = coerced.as_i64().unwrap(),
+            "sync_interval_min" => self.sync_interval_min = coerced.as_i64().unwrap(),
+            "work_offline" => self.work_offline = coerced.as_bool().unwrap(),
+            "notifications" => self.notifications = coerced.as_bool().unwrap(),
+            "backup_days" => self.backup_days = coerced.as_i64().unwrap(),
+            _ => return Err(format!("Unknown setting '{key}'")),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SavedFolderState {
+    #[serde(default)]
+    pub initialized: bool,
+    #[serde(default)]
+    pub last_sync: f64,
+    #[serde(default)]
+    pub last_changes: i64,
+    #[serde(default)]
+    pub expected_checks: i64,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub attention: String,
+    #[serde(default)]
+    pub attention_code: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub error_kind: String,
+    #[serde(default)]
+    pub filters_md5: String,
+    #[serde(default)]
+    pub resync_reason: String,
+    #[serde(default)]
+    pub recovery_attempted: bool,
+    #[serde(default)]
+    pub local_changes: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QuotaRecord {
+    #[serde(default)]
+    pub total: i64,
+    #[serde(default)]
+    pub used: i64,
+    #[serde(default)]
+    pub free: i64,
+    #[serde(default)]
+    pub at: f64,
+    #[serde(default)]
+    pub unsupported: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SavedState {
+    #[serde(default)]
+    pub folders: BTreeMap<String, SavedFolderState>,
+    #[serde(default)]
+    pub quota: BTreeMap<String, QuotaRecord>,
+    #[serde(default)]
+    pub filters_md5: String,
+    #[serde(default)]
+    pub filters_changed: Option<bool>,
+}
+
+pub fn new_id() -> String {
+    let mut bytes = [0u8; 4];
+    rand::rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+/// Write bytes to `path` via an exclusively created `0600` sibling temp file + fsync + rename.
+/// Never follows a predictable `.tmp` link. If `follow_link` is true, resolves symlinks on `path`
+/// first (e.g. dotfiles-managed `filters.txt`); if false, replaces a symlink at `path`.
+pub fn write_bytes_atomic(path: &Path, data: &[u8], follow_link: bool) -> io::Result<()> {
+    write_bytes_atomic_with(path, data, follow_link, None)
+}
+
+pub fn write_bytes_atomic_with(
+    path: &Path,
+    data: &[u8],
+    follow_link: bool,
+    preserve_times: Option<(libc::timespec, libc::timespec)>,
+) -> io::Result<()> {
+    let target = if follow_link {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    paths::ensure_private_dir(parent)?;
+
+    let fname = target
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+
+    let mut tmp = tempfile::Builder::new()
+        .prefix(&format!(".{fname}."))
+        .suffix(".tmp")
+        .permissions(fs::Permissions::from_mode(0o600))
+        .tempfile_in(parent)?;
+
+    tmp.as_file_mut().write_all(data)?;
+    tmp.as_file_mut().flush()?;
+    tmp.as_file_mut().sync_all()?;
+
+    if let Some((atime, mtime)) = preserve_times {
+        use std::os::unix::io::AsRawFd;
+        let times = [atime, mtime];
+        unsafe {
+            libc::futimens(tmp.as_file().as_raw_fd(), times.as_ptr());
+        }
+    }
+
+    tmp.persist(&target).map_err(|e| e.error)?;
+    Ok(())
+}
+
+pub fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> io::Result<()> {
+    let mut s = serde_json::to_string_pretty(data)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    s.push('\n');
+    write_bytes_atomic(path, s.as_bytes(), false)
+}
+
+pub fn is_settable(key: &str) -> bool {
+    SETTABLE_KEYS.contains(&key)
+}
+
+pub fn coerce(key: &str, value: &Value) -> Result<Value, String> {
+    match key {
+        "work_offline" | "notifications" => {
+            if let Some(b) = value.as_bool() {
+                return Ok(Value::Bool(b));
+            }
+            let s = value_to_string(value).to_lowercase();
+            match s.as_str() {
+                "1" | "true" | "yes" | "on" => Ok(Value::Bool(true)),
+                "0" | "false" | "no" | "off" => Ok(Value::Bool(false)),
+                _ => Err(format!("{key} must be true or false")),
+            }
+        }
+        "cache_max_size_gb" | "cache_min_free_gb" | "sync_interval_min" | "backup_days" => {
+            let n = if let Some(i) = value.as_i64() {
+                i
+            } else {
+                value_to_string(value)
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("{key} must be an integer"))?
+            };
+            if n < 0 {
+                return Err(format!("{key} cannot be negative"));
+            }
+            if key == "sync_interval_min" && n < 1 {
+                return Err("sync_interval_min must be at least 1".to_string());
+            }
+            Ok(Value::from(n))
+        }
+        "mount_root" | "local_root" | "cache_max_age" => {
+            let text = value_to_string(value).trim().to_string();
+            if text.is_empty() {
+                return Err(format!("{key} cannot be empty"));
+            }
+            Ok(Value::String(text))
+        }
+        _ => Err(format!("Unknown setting '{key}'")),
+    }
+}
+
+fn value_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_excludes(val: Option<&Value>) -> Option<Vec<String>> {
+    let arr = val?.as_array()?;
+    let mut out = Vec::new();
+    for item in arr {
+        let s = match item {
+            Value::String(s) => s.as_str(),
+            _ => continue,
+        };
+        if let Ok(p) = filters::clean_pattern(s)
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+        if out.len() >= filters::MAX_PATTERNS {
+            break;
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+pub fn normalize_remote_value(entry: &Value) -> RemoteConfig {
+    let Some(obj) = entry.as_object() else {
+        return RemoteConfig::default();
+    };
+    let mut folders = Vec::new();
+    if let Some(arr) = obj.get("folders").and_then(Value::as_array) {
+        for f in arr {
+            let Some(fo) = f.as_object() else { continue };
+            let Some(local) = fo.get("local").and_then(Value::as_str) else {
+                continue;
+            };
+            let id = fo
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(new_id);
+            let path = fo
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim_matches('/')
+                .to_string();
+            let paused = fo.get("paused").and_then(Value::as_bool).unwrap_or(false);
+            let label = fo
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let excludes = normalize_excludes(fo.get("excludes"));
+            folders.push(FolderSpec {
+                id,
+                path,
+                local: local.to_string(),
+                paused,
+                label,
+                excludes,
+            });
+        }
+    }
+    let label = obj
+        .get("label")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let stream = obj.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let mount_path = obj
+        .get("mount_path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let mut hidden_hints: Vec<String> = obj
+        .get("hidden_hints")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(value_to_string)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    hidden_hints.sort();
+    hidden_hints.dedup();
+    RemoteConfig {
+        label,
+        stream,
+        mount_path,
+        folders,
+        hidden_hints,
+    }
+}
+
+pub fn load() -> Result<Config, String> {
+    let path = paths::config_file();
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => {
+            let v: Value = serde_json::from_str(&s).map_err(|e| {
+                format!(
+                    "Could not load {}; existing configuration left unchanged: {e}",
+                    path.display()
+                )
+            })?;
+            if !v.is_object() {
+                return Err(format!(
+                    "Could not load {}; existing configuration left unchanged: expected a JSON object",
+                    path.display()
+                ));
+            }
+            Some(v)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "Could not load {}; existing configuration left unchanged: {e}",
+                path.display()
+            ));
+        }
+    };
+
+    let fresh = raw.is_none();
+    let mut cfg = Config::default();
+    if let Some(Value::Object(map)) = raw {
+        for (k, v) in map {
+            if k == "remotes" {
+                if let Value::Object(rmap) = v {
+                    for (rname, rval) in rmap {
+                        cfg.remotes.insert(rname, normalize_remote_value(&rval));
+                    }
+                }
+            } else if is_settable(&k) {
+                let _ = cfg.set_setting(&k, &v);
+            }
+        }
+    }
+    if fresh {
+        let _ = save(&cfg);
+    }
+    Ok(cfg)
+}
+
+pub fn save(cfg: &Config) -> io::Result<()> {
+    write_json_atomic(&paths::config_file(), cfg)
+}
+
+pub fn ensure_filters() -> PathBuf {
+    let path = paths::filters_file();
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            let _ = paths::ensure_private_dir(parent);
+        }
+        // O_CREAT | O_EXCL: never truncate another writer or a dangling symlink target.
+        if let Ok(mut f) = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            let _ = f.write_all(DEFAULT_FILTERS.as_bytes());
+        }
+    }
+    path
+}
+
+pub fn load_state() -> SavedState {
+    let path = paths::state_file();
+    match fs::read_to_string(&path) {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                log_warn!("could not read {}: {e}", path.display());
+            }
+            SavedState::default()
+        }
+    }
+}
+
+pub fn save_state(state: &SavedState) {
+    if let Err(e) = write_json_atomic(&paths::state_file(), state) {
+        log_warn!("could not save state: {e}");
+    }
+}

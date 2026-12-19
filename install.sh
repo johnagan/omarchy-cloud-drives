@@ -1,23 +1,19 @@
 #!/usr/bin/env bash
-# Install Clouds Guacamole into the running Omarchy shell.
+# Build and install Cloud Drives into the running Omarchy shell.
 #
-#   ./install.sh             copy this checkout into ~/.config/omarchy/plugins
-#   ./install.sh --link      symlink it instead (for development)
+#   ./install.sh             build release binary, copy into ~/.config/omarchy/plugins, enable widget
+#   ./install.sh --link      build release binary and symlink checkout (for development)
 #   ./install.sh --uninstall stop the service, disable the widget, remove what this script installed
-#   --no-restart             on an update, don't restart the shell and guacd to load the new code
+#   --no-restart             on an update, don't restart the shell and daemon
 #   --no-enable              install without adding the widget to the bar
-#
-# The recommended route is `omarchy plugin add <git url> --enable`; this script is for local
-# checkouts. It only ever removes or replaces what belongs to Guacamole: a symlink to a
-# Guacamole checkout, or a copy it made (marked with .guacamole-install).
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PLUGIN_ID="chickymonkeys.guacamole"
+PLUGIN_ID="johnagan.cloud-drives"
 PLUGIN_DIR="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
-CLI_LINK="$HOME/.local/bin/guac"
-MARKER=".guacamole-install"
-COPIED=(manifest.json ui bin lib assets LICENSE README.md)
+CLI_LINK="$HOME/.local/bin/cloud-drives"
+MARKER=".cloud-drives-install"
+COPIED=(manifest.json ui bin assets LICENSE README.md)
 MODE="copy"
 ENABLE=true
 RESTART=true
@@ -31,7 +27,7 @@ for arg in "$@"; do
     --no-restart) RESTART=false ;;
     --uninstall) MODE="uninstall" ;;
     -h|--help)
-      sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
@@ -41,8 +37,18 @@ done
 say() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m==>\033[0m %s\n' "$*" >&2; }
 
+run_cargo() {
+  if command -v cargo >/dev/null 2>&1; then
+    cargo "$@"
+  elif command -v mise >/dev/null 2>&1; then
+    mise exec -- cargo "$@"
+  else
+    echo "cargo not found. Install Rust (e.g. mise use -g rust@stable) and try again." >&2
+    exit 1
+  fi
+}
+
 is_ours() {
-  # A symlink to a checkout with our manifest, or a copy this script made
   if [[ -L $PLUGIN_DIR ]]; then
     local target
     target="$(readlink -f "$PLUGIN_DIR")" || return 1
@@ -53,8 +59,7 @@ is_ours() {
 }
 
 cli_link_is_ours() {
-  # -m also resolves dangling links, without mistaking another project's bin/guac for ours.
-  [[ -L $CLI_LINK && "$(readlink -m "$CLI_LINK")" == "$(readlink -m "$PLUGIN_DIR/bin/guac")" ]]
+  [[ -L $CLI_LINK && "$(readlink -m "$CLI_LINK")" == "$(readlink -m "$PLUGIN_DIR/bin/cloud-drives")" ]]
 }
 
 reload_shell() {
@@ -62,30 +67,27 @@ reload_shell() {
 }
 
 stop_daemon() {
-  if [[ -x $SRC/bin/guac ]]; then
-    python3 "$SRC/bin/guac" stop >/dev/null 2>&1 || true
+  local bin="$PLUGIN_DIR/bin/cloud-drives"
+  [[ -x $bin ]] || bin="$SRC/bin/cloud-drives"
+  if [[ -x $bin ]]; then
+    "$bin" stop >/dev/null 2>&1 || true
   fi
 }
 
-# Files still uploading or folders syncing in the running guacd (0 when it isn't running)
 daemon_busy() {
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$SRC/lib" python3 - <<'PY' 2>/dev/null || echo 0
-from guac import client
-if not client.is_running():
-    print(0)
-else:
-    conn = client.connect(autostart=False)
-    s = conn.first_state()["summary"]
-    print(s["uploads"] + s["syncing"])
-PY
+  local bin="$PLUGIN_DIR/bin/cloud-drives"
+  [[ -x $bin ]] || bin="$SRC/bin/cloud-drives"
+  if [[ ! -x $bin ]]; then
+    echo 0
+    return
+  fi
+  "$bin" status --json 2>/dev/null | jq -r '(.summary.uploads // 0) + (.summary.syncing // 0)' 2>/dev/null || echo 0
 }
 
-# Stopping guacd cuts a sync short, but a routine one takes seconds: only something long is
-# worth leaving the old version running for
 wait_until_idle() {
   local i
   [[ $(daemon_busy) == 0 ]] && return 0
-  say "Waiting for guacd to finish syncing"
+  say "Waiting for Cloud Drives daemon to finish syncing"
   for i in {1..30}; do
     sleep 1
     [[ $(daemon_busy) == 0 ]] && return 0
@@ -93,17 +95,15 @@ wait_until_idle() {
   return 1
 }
 
-# The shell loads a changed widget only when it restarts (its plugin reload keeps cached
-# QML), and guacd runs the Python it started with
 restart_after_update() {
   $UPDATE && $RESTART || return 0
   if wait_until_idle; then
     stop_daemon
   else
-    warn "guacd is still uploading or syncing, so it keeps running the old version, and the widget's new features won't work with it. Later: guac stop"
+    warn "Daemon is still uploading or syncing, so it keeps running the old version. Later: cloud-drives stop"
   fi
   if command -v omarchy-restart-shell >/dev/null 2>&1; then
-    say "Restarting the shell to load the new widget (guacd starts again with it)"
+    say "Restarting the shell to load the new widget"
     omarchy-restart-shell >/dev/null 2>&1 || warn "Could not restart the shell: omarchy restart shell"
   else
     warn "Restart the shell to load the new widget"
@@ -130,12 +130,17 @@ if [[ $MODE == "uninstall" ]]; then
     say "Removed $CLI_LINK"
   fi
   reload_shell
-  say "Uninstalled. Your settings (~/.config/guacamole), rclone accounts and local folders were kept."
+  say "Uninstalled. Your settings (~/.config/cloud-drives), rclone accounts and local folders were kept."
   exit 0
 fi
 
 command -v rclone >/dev/null 2>&1 || warn "rclone is not installed: sudo pacman -S rclone"
 command -v fusermount3 >/dev/null 2>&1 || warn "fusermount3 is missing: sudo pacman -S fuse3"
+
+say "Building cloud-drives (Rust release binary)"
+(cd "$SRC" && run_cargo build --release)
+mkdir -p "$SRC/bin"
+install -m 755 "$SRC/target/release/cloud-drives" "$SRC/bin/cloud-drives"
 
 mkdir -p "$(dirname "$PLUGIN_DIR")"
 if [[ -e $PLUGIN_DIR || -L $PLUGIN_DIR ]]; then
@@ -145,8 +150,7 @@ if [[ -e $PLUGIN_DIR || -L $PLUGIN_DIR ]]; then
   elif is_ours; then
     if [[ -L $PLUGIN_DIR ]]; then rm "$PLUGIN_DIR"; else rm -rf "$PLUGIN_DIR"; fi
   else
-    warn "$PLUGIN_DIR exists and wasn't installed by this script (a git clone from 'omarchy plugin add'?)."
-    warn "Update it with: omarchy plugin update $PLUGIN_ID"
+    warn "$PLUGIN_DIR exists and wasn't installed by this script."
     exit 1
   fi
 fi
@@ -160,7 +164,6 @@ if [[ ! -e $PLUGIN_DIR ]]; then
     for entry in "${COPIED[@]}"; do
       [[ -e $SRC/$entry ]] && cp -a "$SRC/$entry" "$PLUGIN_DIR/"
     done
-    find "$PLUGIN_DIR" -name __pycache__ -type d -prune -exec rm -rf {} +
     touch "$PLUGIN_DIR/$MARKER"
     say "Copied to $PLUGIN_DIR"
   fi
@@ -168,7 +171,7 @@ fi
 
 mkdir -p "$(dirname "$CLI_LINK")"
 if [[ ! -e $CLI_LINK && ! -L $CLI_LINK ]] || cli_link_is_ours; then
-  ln -sfn "$PLUGIN_DIR/bin/guac" "$CLI_LINK"
+  ln -sfn "$PLUGIN_DIR/bin/cloud-drives" "$CLI_LINK"
   say "Linked $CLI_LINK"
 else
   warn "Left $CLI_LINK alone (it isn't ours)"
@@ -176,17 +179,16 @@ fi
 
 reload_shell
 if $ENABLE && command -v omarchy >/dev/null 2>&1; then
-  # The shell discovers the plugin asynchronously after the rescan: give it a moment
   enabled=false
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if omarchy plugin enable "$PLUGIN_ID" >/dev/null 2>&1; then enabled=true; break; fi
     sleep 0.5
   done
   if $enabled; then
-    say "Enabled the Clouds widget in the bar"
+    say "Enabled the Cloud Drives widget in the bar"
   else
     warn "Could not enable the widget automatically: omarchy plugin enable $PLUGIN_ID"
   fi
 fi
 restart_after_update
-say "Done. Click the cloud in the bar, or run: guac status"
+say "Done. Click the cloud in the bar, or run: cloud-drives status"

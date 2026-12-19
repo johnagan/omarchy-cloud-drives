@@ -8,8 +8,8 @@ import "Model.js" as Model
 
 Panel {
   id: root
-  moduleName: "chickymonkeys.guacamole"
-  ipcTarget: "chickymonkeys.guacamole"
+  moduleName: "johnagan.cloud-drives"
+  ipcTarget: "johnagan.cloud-drives"
   manageIpc: false
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
@@ -55,7 +55,7 @@ Panel {
   // Omarchy starts once. A shell without it, or a preview with no bar, gets this widget's own,
   // which stays idle while the shared one exists.
   readonly property var sharedService: root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function"
-                                       ? root.bar.shell.serviceFor("chickymonkeys.guacamole") : null
+                                       ? root.bar.shell.serviceFor("johnagan.cloud-drives") : null
   readonly property var service: sharedService || ownService
 
   Service {

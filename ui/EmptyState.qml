@@ -62,6 +62,7 @@ Item {
       Repeater {
         model: [
           { id: "drive", glyph: "󰊭", label: "Google Drive" },
+          { id: "fastmail", glyph: "󰇮", label: "Fastmail" },
           { id: "onedrive", glyph: "󰏊", label: "OneDrive" },
           { id: "dropbox", glyph: "\uf16b", label: "Dropbox" },
           { id: "nextcloud", glyph: "󰒋", label: "Nextcloud" },

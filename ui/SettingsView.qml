@@ -310,7 +310,7 @@ Item {
           Layout.fillWidth: true
           textFormat: Text.PlainText
           text: root.service.connected
-                ? ("Guacamole " + root.service.daemonVersion + " · " + (root.service.engine.version || "rclone") + " · " + root.service.engine.state)
+                ? ("Cloud Drives " + root.service.daemonVersion + " · " + (root.service.engine.version || "rclone") + " · " + root.service.engine.state)
                 : "Background service not connected"
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption - Style.space(1)
@@ -334,7 +334,7 @@ Item {
           EngineAction {
             text: "Log"
             iconText: "󰈙"
-            tooltipText: "What Guacamole and rclone did recently"
+            tooltipText: "What Cloud Drives and rclone did recently"
             enabled: root.service.connected
             onClicked: root.logRequested()
           }

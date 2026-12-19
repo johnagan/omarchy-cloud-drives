@@ -39,6 +39,7 @@ Item {
     selectedProvider = null
     submitted = false
     showOwnClient = false
+    fmPass.text = ""
     if (backend) backend.dismissAuth()
   }
 
@@ -436,7 +437,7 @@ Item {
 
             Text {
               Layout.fillWidth: true
-              text: "Guacamole notices when you are done."
+              text: "Cloud Drives notices when you are done."
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               color: root.dim
@@ -487,6 +488,97 @@ Item {
           enabled: root.remoteName.trim() !== "" && !root.working && (!ownClient || ownGuide.valid)
           opacity: enabled ? 1 : 0.45
           onClicked: root.submitOAuth()
+        }
+      }
+
+      // B0. Fastmail Files (WebDAV)
+      ColumnLayout {
+        visible: root.selectedProvider !== null && root.selectedProvider.id === "fastmail"
+        Layout.fillWidth: true
+        spacing: Style.space(6)
+
+        BorderSurface {
+          Layout.fillWidth: true
+          implicitHeight: fmHintCol.implicitHeight + Style.space(14)
+          radius: Style.cornerRadius
+          color: Qt.rgba(1, 1, 1, 0.03)
+          borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+
+          ColumnLayout {
+            id: fmHintCol
+            anchors {
+              fill: parent
+              margins: Style.space(8)
+            }
+            spacing: Style.space(6)
+
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              text: "Connects to Fastmail Files over WebDAV (https://webdav.fastmail.com/). Create an app password with Files (WebDAV) access."
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - Style.space(1)
+              color: root.dim
+              wrapMode: Text.WordWrap
+            }
+
+            Button {
+              iconText: "󰖟"
+              text: "Create Fastmail app password"
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              foreground: root.foreground
+              bordered: true
+              onClicked: root.backend.openUrl("https://app.fastmail.com/settings/security/integrations")
+            }
+          }
+        }
+
+        FieldLabel { text: "Fastmail email" }
+        TextField {
+          id: fmUser
+          Layout.fillWidth: true
+          placeholderText: "you@fastmail.com"
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          FieldLabel { text: "App password" }
+          Item { Layout.fillWidth: true }
+          Button {
+            text: root.showPassword ? "Hide" : "Show"
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption - Style.space(2)
+            foreground: root.dim
+            bordered: false
+            onClicked: root.showPassword = !root.showPassword
+          }
+        }
+        TextField {
+          id: fmPass
+          Layout.fillWidth: true
+          placeholderText: "App password with Files (WebDAV) access"
+          password: !root.showPassword
+        }
+
+        FieldLabel { text: "Subfolder or custom URL (optional)" }
+        TextField {
+          id: fmUrl
+          Layout.fillWidth: true
+          placeholderText: "https://webdav.fastmail.com/"
+        }
+
+        Button {
+          Layout.fillWidth: true
+          implicitHeight: Style.space(38)
+          text: root.working ? "Connecting…" : "Connect"
+          iconText: "󰇮"
+          fontFamily: root.fontFamily
+          foreground: root.foreground
+          bordered: true
+          enabled: !root.working && root.remoteName.trim() !== "" && fmUser.text.trim() !== "" && fmPass.text !== ""
+          opacity: enabled ? 1 : 0.45
+          onClicked: root.submitCredentials({ url: fmUrl.text.trim(), user: fmUser.text.trim(), pass: fmPass.text })
         }
       }
 

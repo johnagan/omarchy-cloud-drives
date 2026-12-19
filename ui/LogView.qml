@@ -74,7 +74,7 @@ Item {
 
       ButtonGroup {
         options: [
-          { value: "daemon", label: "Guacamole", tooltip: "What the background service did" },
+          { value: "daemon", label: "Cloud Drives", tooltip: "What the background service did" },
           { value: "rclone", label: "rclone", tooltip: "Transfers, mounts and errors from rclone" }
         ]
         value: root.source

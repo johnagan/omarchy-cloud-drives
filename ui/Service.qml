@@ -9,7 +9,7 @@ Item {
   id: root
 
   property string pluginDir: ""
-  readonly property string cli: pluginDir + "/bin/guac"
+  readonly property string cli: pluginDir + "/bin/cloud-drives"
   readonly property string home: String(Quickshell.env("HOME") || "")
 
   // ---- daemon state (replaced wholesale on every push)
@@ -303,7 +303,7 @@ Item {
     if (ensureProc.running || pluginDir === "") return
     starting = true
     startError = ""
-    ensureProc.command = ["python3", cli, "daemon", "--ensure"]
+    ensureProc.command = [cli, "daemon", "--ensure"]
     ensureProc.running = true
   }
 
@@ -328,7 +328,7 @@ Item {
 
   Process {
     id: bridgeProc
-    command: ["python3", root.cli, "bridge"]
+    command: [root.cli, "bridge"]
     stdinEnabled: true
     stdout: SplitParser {
       onRead: function(data) { root._onLine(data) }
@@ -361,7 +361,7 @@ Item {
     onExited: function(exitCode) {
       if (exitCode !== 0) {
         root.starting = false
-        root.startError = String(ensureErr.text || ensureOut.text || "Could not start guacd").trim()
+        root.startError = String(ensureErr.text || ensureOut.text || "Could not start cloud-drives daemon").trim()
       }
       root.connectNow()
     }

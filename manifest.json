@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "chickymonkeys.guacamole",
-  "name": "Clouds Guacamole",
-  "version": "0.2.1",
-  "author": "Alessandro Pizzigolotto",
+  "id": "johnagan.cloud-drives",
+  "name": "Cloud Drives",
+  "version": "0.3.0",
+  "author": "johnagan",
   "license": "MIT",
-  "description": "Stream Google Drive, OneDrive, Dropbox, Nextcloud and any rclone remote, and keep the folders you choose on this device with two-way sync.",
+  "description": "Stream Google Drive, Fastmail, OneDrive, Dropbox, Nextcloud and any rclone remote, and keep the folders you choose on this device with two-way sync.",
   "kinds": [
     "service",
     "bar-widget"
@@ -15,14 +15,15 @@
     "barWidget": "ui/Panel.qml"
   },
   "barWidget": {
-    "displayName": "Clouds",
+    "displayName": "Cloud Drives",
     "description": "Stream cloud drives, keep chosen folders local and in sync, see quotas and recent files.",
     "category": "Files",
     "aliases": [
-      "guacamole",
+      "cloud-drives",
       "cloud",
       "rclone",
       "gdrive",
+      "fastmail",
       "onedrive",
       "dropbox",
       "nextcloud",
