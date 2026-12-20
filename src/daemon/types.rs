@@ -280,6 +280,8 @@ pub struct AuthState {
     pub busy: bool,
     pub waiting: bool,
     pub url: String,
+    pub prompt_state: String,
+    pub prompt_help: String,
     pub error: String,
     pub success: String,
     pub remote: String,

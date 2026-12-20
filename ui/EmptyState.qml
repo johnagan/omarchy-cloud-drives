@@ -63,6 +63,7 @@ Item {
         model: [
           { id: "drive", glyph: "󰊭", label: "Google Drive" },
           { id: "fastmail", glyph: "󰇮", label: "Fastmail" },
+          { id: "iclouddrive", glyph: "󰅟", label: "iCloud" },
           { id: "onedrive", glyph: "󰏊", label: "OneDrive" },
           { id: "dropbox", glyph: "\uf16b", label: "Dropbox" },
           { id: "nextcloud", glyph: "󰒋", label: "Nextcloud" },

@@ -603,10 +603,10 @@ enum Cmd {
         #[arg(value_parser = ["drive", "dropbox", "onedrive", "box", "pcloud"])]
         provider: String,
     },
-    /// Connect Fastmail, Nextcloud, WebDAV, S3 or Proton (options as JSON on stdin)
+    /// Connect Fastmail, iCloud Drive, Umbrel, Nextcloud, WebDAV, S3 or Proton (options as JSON on stdin)
     AddCredentials {
         name: String,
-        #[arg(value_parser = ["fastmail", "nextcloud", "webdav", "s3", "protondrive"])]
+        #[arg(value_parser = ["fastmail", "iclouddrive", "umbrel", "nextcloud", "webdav", "s3", "protondrive"])]
         provider: String,
         #[arg(long, default_value = "")]
         mount_path: String,

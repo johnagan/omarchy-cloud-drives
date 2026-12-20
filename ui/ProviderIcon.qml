@@ -11,9 +11,28 @@ Item {
   property real iconSize: 18
 
   readonly property string asset: {
-    if (providerId === "drive") return "google-drive.svg"
-    if (providerId === "fastmail") return "fastmail.svg"
-    return ""
+    switch (providerId) {
+      case "drive":       return "google-drive.svg"
+      case "fastmail":    return "fastmail.svg"
+      case "iclouddrive": return "icloud.svg"
+      case "onedrive":    return "onedrive.svg"
+      case "dropbox":     return "dropbox.svg"
+      case "umbrel":      return "umbrel.svg"
+      case "nextcloud":   return "nextcloud.svg"
+      case "s3":          return "s3.svg"
+      case "box":         return "box.svg"
+      case "pcloud":      return "pcloud.svg"
+      case "protondrive": return "proton-drive.svg"
+      default:            return ""
+    }
+  }
+
+  // Optically balance full-bleed circular/cylindrical marks against open silhouettes
+  readonly property real opticalScale: {
+    if (providerId === "fastmail" || providerId === "s3") return 0.9
+    if (providerId === "nextcloud" || providerId === "box" || providerId === "onedrive"
+        || providerId === "pcloud" || providerId === "iclouddrive" || providerId === "umbrel") return 1.04
+    return 0.96
   }
 
   implicitWidth: iconSize
@@ -22,11 +41,11 @@ Item {
   Image {
     anchors.centerIn: parent
     visible: root.asset !== ""
-    width: root.iconSize * (root.providerId === "drive" ? 1.0 : 0.92)
+    width: Math.round(root.iconSize * root.opticalScale)
     height: width
     source: root.asset !== "" ? Qt.resolvedUrl("../assets/" + root.asset) : ""
-    sourceSize.width: Math.round(width * 2)
-    sourceSize.height: Math.round(height * 2)
+    sourceSize.width: Math.ceil(width * Math.max(2, Screen.devicePixelRatio || 2))
+    sourceSize.height: Math.ceil(height * Math.max(2, Screen.devicePixelRatio || 2))
     fillMode: Image.PreserveAspectFit
     smooth: true
     mipmap: true
@@ -35,9 +54,10 @@ Item {
   Text {
     anchors.centerIn: parent
     visible: root.asset === ""
+    textFormat: Text.PlainText
     text: root.glyph
     color: root.color
     font.family: root.fontFamily
-    font.pixelSize: root.iconSize
+    font.pixelSize: Math.round(root.iconSize * 0.92)
   }
 }

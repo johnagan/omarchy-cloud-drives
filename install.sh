@@ -11,9 +11,10 @@ set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ID="johnagan.cloud-drives"
 PLUGIN_DIR="$HOME/.config/omarchy/plugins/$PLUGIN_ID"
+FOLIO_PLUGIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/folio/plugins/cloud-drives"
 CLI_LINK="$HOME/.local/bin/cloud-drives"
 MARKER=".cloud-drives-install"
-COPIED=(manifest.json ui bin assets LICENSE README.md)
+COPIED=(manifest.json ui bin assets folio-plugin LICENSE README.md)
 MODE="copy"
 ENABLE=true
 RESTART=true
@@ -129,6 +130,10 @@ if [[ $MODE == "uninstall" ]]; then
     rm "$CLI_LINK"
     say "Removed $CLI_LINK"
   fi
+  if [[ -f $FOLIO_PLUGIN_DIR/$MARKER ]]; then
+    rm -rf "$FOLIO_PLUGIN_DIR"
+    say "Removed $FOLIO_PLUGIN_DIR"
+  fi
   reload_shell
   say "Uninstalled. Your settings (~/.config/cloud-drives), rclone accounts and local folders were kept."
   exit 0
@@ -175,6 +180,24 @@ if [[ ! -e $CLI_LINK && ! -L $CLI_LINK ]] || cli_link_is_ours; then
   say "Linked $CLI_LINK"
 else
   warn "Left $CLI_LINK alone (it isn't ours)"
+fi
+
+if [[ -d $SRC/folio-plugin ]]; then
+  if [[ ! -e $FOLIO_PLUGIN_DIR ]] || [[ -f $FOLIO_PLUGIN_DIR/$MARKER ]]; then
+    rm -rf "$FOLIO_PLUGIN_DIR"
+    mkdir -p "$FOLIO_PLUGIN_DIR/icons"
+    chmod 755 "$FOLIO_PLUGIN_DIR" "$FOLIO_PLUGIN_DIR/icons"
+    install -m 644 "$SRC/folio-plugin/manifest.json" "$FOLIO_PLUGIN_DIR/manifest.json"
+    install -m 644 "$SRC/folio-plugin/cloud-drive.svg" "$FOLIO_PLUGIN_DIR/cloud-drive.svg"
+    for svg in "$SRC/folio-plugin/icons/"*.svg; do
+      [[ -f $svg ]] && install -m 644 "$svg" "$FOLIO_PLUGIN_DIR/icons/$(basename "$svg")"
+    done
+    install -m 755 "$SRC/folio-plugin/drives" "$FOLIO_PLUGIN_DIR/drives"
+    install -m 644 /dev/null "$FOLIO_PLUGIN_DIR/$MARKER"
+    say "Installed Folio sidebar plugin to $FOLIO_PLUGIN_DIR"
+  else
+    warn "Left $FOLIO_PLUGIN_DIR alone (it wasn't installed by this script)"
+  fi
 fi
 
 reload_shell

@@ -1,0 +1,32 @@
+#!/bin/sh
+# Lists connected Cloud Drives for Folio's sidebar section.
+status=$(cloud-drives status --json 2>/dev/null) || { printf '{"items":[]}\n'; exit 0; }
+
+printf '%s\n' "$status" | jq -c --arg dir "${FOLIO_PLUGIN_DIR:-.}" '
+  def provider_icon($id):
+    if ($id | IN("drive", "fastmail", "iclouddrive", "onedrive", "dropbox", "umbrel", "nextcloud", "s3", "box", "pcloud", "protondrive")) then
+      "icons/" + $id + ".svg"
+    else
+      "cloud-drive.svg"
+    end;
+  {
+    items: [
+      (.drives // [])[]
+      | select((.mountPath // "") != "")
+      | select(.enabled == true)
+      | select(.mounted == true or .mode == "sync")
+      | {
+          id: .name,
+          name: (if (.label // "") != "" then .label else .name end),
+          icon: provider_icon(.providerId // ""),
+          subtitle: (if .mode == "sync" then "Synced" else "Streaming" end),
+          details: [
+            ["Provider", (.provider // .providerId // "Cloud")],
+            ["Mode", (if .mode == "sync" then "Sync" else "Stream" end)],
+            ["Path", .mountPath]
+          ],
+          open: { path: .mountPath }
+        }
+    ]
+  }
+' 2>/dev/null || printf '{"items":[]}\n'

@@ -110,19 +110,13 @@ Item {
         implicitWidth: root.badgeSize
         implicitHeight: root.badgeSize
 
-        Rectangle {
-          anchors.fill: parent
-          radius: Style.cornerRadius
-          color: root.drive.color ? Qt.alpha(root.drive.color, 0.15) : Qt.rgba(1, 1, 1, 0.08)
-        }
-
         ProviderIcon {
           anchors.centerIn: parent
           providerId: root.drive.providerId || ""
           glyph: root.drive.glyph || "󰅟"
           color: root.drive.color || root.foreground
           fontFamily: root.fontFamily
-          iconSize: Style.font.icon
+          iconSize: Style.space(24)
         }
       }
 
@@ -427,7 +421,7 @@ Item {
             text: "Remove drive"
             fontFamily: root.fontFamily
             fontSize: Style.font.caption
-            foreground: Commons.Color.urgent
+            foreground: root.foreground
             bordered: false
             onClicked: root.confirmingRemove = true
           }

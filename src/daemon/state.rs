@@ -93,7 +93,15 @@ impl Daemon {
     pub fn build_state_locked(st: &DaemonState) -> Value {
         let now = util::now_unix();
         let mut names: Vec<&String> = st.remotes.keys().collect();
-        names.sort_by_key(|n| n.to_lowercase());
+        names.sort_by_key(|n| {
+            let enabled = st.cfg.remotes.get(*n).is_some_and(|c| c.is_enabled());
+            let active = enabled
+                || st
+                    .drives
+                    .get(*n)
+                    .is_some_and(|d| d.mount_state == "mounted" || d.mount_state == "mounting");
+            (!active, n.to_lowercase())
+        });
 
         let mut drives_json = Vec::with_capacity(names.len());
         let mut folder_count = 0usize;
@@ -247,6 +255,8 @@ impl Daemon {
                 "busy": st.auth.busy,
                 "waiting": st.auth.waiting,
                 "url": st.auth.url,
+                "promptState": st.auth.prompt_state,
+                "promptHelp": st.auth.prompt_help,
                 "error": st.auth.error,
                 "success": st.auth.success,
                 "remote": st.auth.remote,

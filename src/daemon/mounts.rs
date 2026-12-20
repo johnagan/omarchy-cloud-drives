@@ -238,7 +238,7 @@ impl Daemon {
             "CacheMaxSize": format!("{cache_max_size_gb}G"),
             "CacheMaxAge": cache_max_age,
             "CacheMinFreeSpace": format!("{cache_min_free_gb}G"),
-            "DirCacheTime": if polling { "168h" } else { "10m" },
+            "DirCacheTime": if polling { "168h" } else { "5m" },
             "PollInterval": "30s",
             "FastFingerprint": true,
             "ReadAhead": "16M",

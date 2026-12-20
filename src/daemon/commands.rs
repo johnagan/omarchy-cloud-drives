@@ -126,6 +126,7 @@ impl Daemon {
             "dismiss_auth" => self.cmd_dismiss_auth().await,
             "add_oauth" => self.cmd_add_oauth(&args).await,
             "add_credentials" => self.cmd_add_credentials(&args).await,
+            "continue_auth" => self.cmd_continue_auth(&args).await,
             "set_client_id" => self.cmd_set_client_id(&args).await,
             "reconnect" => self.cmd_reconnect(&args).await,
             "remove_remote" => self.cmd_remove_remote(&args).await,

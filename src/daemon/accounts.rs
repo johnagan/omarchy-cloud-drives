@@ -230,14 +230,27 @@ impl Daemon {
             st.auth = AuthState {
                 busy: true,
                 waiting: true,
-                url: String::new(),
-                error: String::new(),
-                success: String::new(),
                 remote: remote.to_string(),
+                ..Default::default()
             };
         }
         self.mark();
         Ok(())
+    }
+
+    fn set_auth_prompt(&self, remote: &str, prompt_state: &str, prompt_help: &str) {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.auth = AuthState {
+                busy: false,
+                waiting: false,
+                prompt_state: prompt_state.to_string(),
+                prompt_help: prompt_help.to_string(),
+                remote: remote.to_string(),
+                ..Default::default()
+            };
+        }
+        self.mark();
     }
 
     fn end_auth(&self, error: &str, success: &str) {
@@ -247,10 +260,10 @@ impl Daemon {
             st.auth = AuthState {
                 busy: false,
                 waiting: false,
-                url: String::new(),
                 error: error.to_string(),
                 success: success.to_string(),
                 remote,
+                ..Default::default()
             };
         }
         self.mark();
@@ -518,6 +531,79 @@ impl Daemon {
                 params.insert("user".into(), user);
                 params.insert("pass".into(), pass);
             }
+            "iclouddrive" => {
+                let apple_id = opts.get("apple_id").cloned().unwrap_or_default();
+                let password = opts.get("password").cloned().unwrap_or_default();
+                if apple_id.is_empty() || password.is_empty() {
+                    return Err(UserError::new("Apple ID and password are required"));
+                }
+                let service = opts
+                    .get("service")
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| "drive".to_string());
+                params.insert("apple_id".into(), apple_id);
+                params.insert("password".into(), password);
+                params.insert("service".into(), service);
+            }
+            "umbrel" => {
+                let host = opts
+                    .get("host")
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| "umbrel.local".to_string());
+                let user = opts
+                    .get("user")
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| "umbrel".to_string());
+                let port = opts
+                    .get("port")
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| "22".to_string());
+                let pass = opts.get("pass").cloned().unwrap_or_default();
+                let key_file = opts.get("key_file").cloned().unwrap_or_default();
+
+                let valid_token = |s: &str| {
+                    !s.is_empty()
+                        && !s.starts_with('-')
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+                };
+                if !valid_token(&host) {
+                    return Err(UserError::new("Enter a valid Umbrel hostname or IP"));
+                }
+                if !valid_token(&user) {
+                    return Err(UserError::new("Enter a valid SSH username"));
+                }
+                let port_num: u16 = port
+                    .parse()
+                    .map_err(|_| UserError::new("Port must be a number between 1 and 65535"))?;
+
+                params.insert("description".into(), "umbrel".into());
+                if pass.is_empty() {
+                    // Use the system ssh binary so .local mDNS, ~/.ssh/config, keys, and ssh-agent work natively.
+                    let mut ssh_cmd = String::from("ssh -o BatchMode=yes -o ServerAliveInterval=20");
+                    if port_num != 22 {
+                        ssh_cmd.push_str(&format!(" -p {port_num}"));
+                    }
+                    if !key_file.is_empty() {
+                        let expanded = paths::expand(&key_file).to_string_lossy().into_owned();
+                        if expanded.contains('"') || expanded.contains('\n') {
+                            return Err(UserError::new("Invalid SSH key path"));
+                        }
+                        ssh_cmd.push_str(&format!(" -i \"{expanded}\""));
+                    }
+                    ssh_cmd.push_str(&format!(" {user}@{host}"));
+                    params.insert("ssh".into(), ssh_cmd);
+                } else {
+                    params.insert("host".into(), host);
+                    params.insert("user".into(), user);
+                    params.insert("port".into(), port_num.to_string());
+                    params.insert("pass".into(), pass);
+                }
+            }
             "nextcloud" | "webdav" => {
                 let mut url = opts.get("url").cloned().unwrap_or_default();
                 if url.is_empty() {
@@ -603,25 +689,67 @@ impl Daemon {
         self.begin_auth(&name)?;
         self.state.lock().unwrap().auth.waiting = false;
 
+        let mut prompted = false;
         let res = async {
-            if let Err(e) = self
-                .rc(
-                    "config/create",
-                    json!({
-                        "name": name,
-                        "type": rtype,
-                        "parameters": params,
-                        "opt": { "nonInteractive": true, "obscure": true },
-                    }),
-                    60.0,
-                    None,
-                )
-                .await
+            let create_payload = json!({
+                "name": name,
+                "type": rtype,
+                "parameters": params,
+                "opt": { "nonInteractive": true, "obscure": true },
+            });
+            let mut create_res = self
+                .rc("config/create", create_payload.clone(), 60.0, None)
+                .await;
+            // Apple's iCloud SRP endpoint often rejects the very first handshake with -900007;
+            // clean up the partial remote and retry once after a short pause.
+            if let Err(ref e) = create_res
+                && provider_id == "iclouddrive"
+                && e.message.contains("-900007")
             {
-                return Err(UserError::new(format!(
-                    "Could not save the account: {}",
-                    util::redact(&util::clean_error(&e.message, 300), &secrets_refs)
-                )));
+                let _ = self
+                    .rc("config/delete", json!({ "name": name }), 10.0, None)
+                    .await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                create_res = self.rc("config/create", create_payload, 60.0, None).await;
+            }
+            let create_resp = match create_res {
+                Ok(v) => v,
+                Err(e) => {
+                    // rclone may have already written a partial remote before failing auth
+                    let _ = self
+                        .rc("config/delete", json!({ "name": name }), 10.0, None)
+                        .await;
+                    if provider_id == "iclouddrive" && e.message.contains("-900007") {
+                        return Err(UserError::new(
+                            "Apple rejected rclone's iCloud sign-in (-900007). Sign in at icloud.com in your browser first or try again later.",
+                        ));
+                    }
+                    return Err(UserError::new(format!(
+                        "Could not save the account: {}",
+                        util::redact(&util::clean_error(&e.message, 300), &secrets_refs)
+                    )));
+                }
+            };
+
+            if let Some(state_tok) = create_resp
+                .get("State")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let help = create_resp
+                    .get("Option")
+                    .and_then(|o| o.get("Help"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Enter the 6-digit verification code sent to your Apple device.")
+                    .to_string();
+                prompted = true;
+                self.set_auth_prompt(&name, state_tok, &help);
+                return Ok(json!({
+                    "remote": name,
+                    "promptState": state_tok,
+                    "promptHelp": help,
+                }));
             }
 
             if let Err(e) = self
@@ -671,7 +799,156 @@ impl Daemon {
 
         match res {
             Ok(val) => {
-                self.end_auth("", &format!("Connected {name}"));
+                if !prompted {
+                    self.end_auth("", &format!("Connected {name}"));
+                }
+                Ok(val)
+            }
+            Err(e) => {
+                self.end_auth(&e.message, "");
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn cmd_continue_auth(self: &Arc<Self>, args: &Value) -> Result<Value, UserError> {
+        let provider_id = args.get("provider").and_then(Value::as_str).unwrap_or("");
+        let Some(meta) = providers::provider_by_id(provider_id) else {
+            return Err(UserError::new("Unknown provider"));
+        };
+        let raw_name = args.get("name").and_then(Value::as_str).unwrap_or("");
+        let name = clean_remote_name(raw_name)?;
+        let state_tok = args
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let answer = args
+            .get("result")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if state_tok.is_empty() {
+            return Err(UserError::new("No active verification session"));
+        }
+        if answer.is_empty() {
+            return Err(UserError::new("Verification code is required"));
+        }
+        {
+            let st = self.state.lock().unwrap();
+            Self::need_engine_locked(&st)?;
+        }
+
+        let rtype = meta.rclone_type.clone();
+        self.begin_auth(&name)?;
+        self.state.lock().unwrap().auth.waiting = false;
+
+        let mut prompted = false;
+        let res = async {
+            let cont_resp = match self
+                .rc(
+                    "config/create",
+                    json!({
+                        "name": name,
+                        "type": rtype,
+                        "parameters": {},
+                        "opt": {
+                            "nonInteractive": true,
+                            "continue": true,
+                            "state": state_tok,
+                            "result": answer,
+                        },
+                    }),
+                    60.0,
+                    None,
+                )
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = self
+                        .rc("config/delete", json!({ "name": name }), 10.0, None)
+                        .await;
+                    return Err(UserError::new(format!(
+                        "Verification failed: {}",
+                        util::redact(&util::clean_error(&e.message, 300), &[&answer])
+                    )));
+                }
+            };
+
+            if let Some(next_state) = cont_resp
+                .get("State")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let help = cont_resp
+                    .get("Option")
+                    .and_then(|o| o.get("Help"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Enter the verification code sent to your device.")
+                    .to_string();
+                prompted = true;
+                self.set_auth_prompt(&name, next_state, &help);
+                return Ok(json!({
+                    "remote": name,
+                    "promptState": next_state,
+                    "promptHelp": help,
+                }));
+            }
+
+            if let Err(e) = self
+                .rc(
+                    "operations/list",
+                    json!({ "fs": format!("{name}:"), "remote": "", "opt": { "dirsOnly": true } }),
+                    30.0,
+                    None,
+                )
+                .await
+            {
+                let _ = self
+                    .rc("config/delete", json!({ "name": name }), 10.0, None)
+                    .await;
+                return Err(UserError::new(format!(
+                    "Connection failed: {}",
+                    util::redact(&util::clean_error(&e.message, 300), &[&answer])
+                )));
+            }
+
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("stream");
+            let enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .or_else(|| args.get("stream").and_then(Value::as_bool))
+                .unwrap_or(true);
+            let mount_path = args
+                .get("mount_path")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            self.register_new_remote(&name, mode, enabled, mount_path);
+            self.load_remotes().await;
+
+            let d = Arc::clone(self);
+            let n_c = name.clone();
+            let sync = mode == "sync";
+            tokio::spawn(async move {
+                if sync {
+                    d.wake_scheduler();
+                } else {
+                    d.reconcile_drive(&n_c, true, false).await;
+                }
+            });
+            Ok(json!({ "remote": name, "message": format!("Connected {name}") }))
+        }
+        .await;
+
+        match res {
+            Ok(val) => {
+                if !prompted {
+                    self.end_auth("", &format!("Connected {name}"));
+                }
                 Ok(val)
             }
             Err(e) => {

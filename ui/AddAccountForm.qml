@@ -32,6 +32,7 @@ Item {
   readonly property var auth: backend ? backend.auth : ({})
   readonly property bool working: auth.busy === true && auth.remote === remoteName.trim()
   readonly property bool waitingBrowser: working && auth.waiting === true
+  readonly property bool waitingPrompt: !working && (auth.promptState || "") !== "" && auth.remote === remoteName.trim()
 
   implicitWidth: parent ? parent.width : Style.space(380)
   implicitHeight: mainCol.implicitHeight
@@ -42,6 +43,9 @@ Item {
     showOwnClient = false
     connectionMode = "stream"
     fmPass.text = ""
+    icloudPass.text = ""
+    icloudCode.text = ""
+    umbrelPass.text = ""
     if (backend) backend.dismissAuth()
   }
 
@@ -77,6 +81,12 @@ Item {
   function submitCredentials(options) {
     submitted = true
     backend.addCredentials(remoteName.trim(), selectedProvider.id, options, mountPath.trim(), streamNow, connectionMode)
+  }
+
+  function submitPrompt(code) {
+    submitted = true
+    backend.continueAuth(remoteName.trim(), selectedProvider.id, auth.promptState || "", code.trim(),
+                         mountPath.trim(), streamNow, connectionMode)
   }
 
   Connections {
@@ -228,11 +238,9 @@ Item {
             }
             spacing: Style.space(10)
 
-            Rectangle {
-              implicitWidth: Style.space(30)
-              implicitHeight: Style.space(30)
-              radius: Style.cornerRadius
-              color: Qt.alpha(modelData.color, 0.15)
+            Item {
+              implicitWidth: Style.space(28)
+              implicitHeight: Style.space(28)
 
               ProviderIcon {
                 anchors.centerIn: parent
@@ -240,7 +248,7 @@ Item {
                 glyph: modelData.glyph
                 color: modelData.color
                 fontFamily: root.fontFamily
-                iconSize: Style.font.icon
+                iconSize: Style.space(22)
               }
             }
 
@@ -626,6 +634,245 @@ Item {
           enabled: !root.working && root.remoteName.trim() !== "" && fmUser.text.trim() !== "" && fmPass.text !== ""
           opacity: enabled ? 1 : 0.45
           onClicked: root.submitCredentials({ url: fmUrl.text.trim(), user: fmUser.text.trim(), pass: fmPass.text })
+        }
+      }
+
+      // B0b. iCloud Drive
+      ColumnLayout {
+        visible: root.selectedProvider !== null && root.selectedProvider.id === "iclouddrive"
+        Layout.fillWidth: true
+        spacing: Style.space(6)
+
+        BorderSurface {
+          Layout.fillWidth: true
+          implicitHeight: icloudHintCol.implicitHeight + Style.space(14)
+          radius: Style.cornerRadius
+          color: Qt.rgba(1, 1, 1, 0.03)
+          borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+
+          ColumnLayout {
+            id: icloudHintCol
+            anchors {
+              fill: parent
+              margins: Style.space(8)
+            }
+            spacing: Style.space(4)
+
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              text: "Sign in with your Apple ID and regular password (not an app-specific password). Apple will send a 6-digit verification code to your trusted device."
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - Style.space(1)
+              color: root.dim
+              wrapMode: Text.WordWrap
+            }
+          }
+        }
+
+        ColumnLayout {
+          visible: !root.waitingPrompt
+          Layout.fillWidth: true
+          spacing: Style.space(6)
+
+          FieldLabel { text: "Apple ID" }
+          TextField {
+            id: icloudUser
+            Layout.fillWidth: true
+            placeholderText: "you@icloud.com"
+          }
+
+          RowLayout {
+            Layout.fillWidth: true
+            FieldLabel { text: "Password" }
+            Item { Layout.fillWidth: true }
+            Button {
+              text: root.showPassword ? "Hide" : "Show"
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption - Style.space(2)
+              foreground: root.dim
+              bordered: false
+              onClicked: root.showPassword = !root.showPassword
+            }
+          }
+          TextField {
+            id: icloudPass
+            Layout.fillWidth: true
+            placeholderText: "Apple ID password"
+            password: !root.showPassword
+          }
+
+          Button {
+            Layout.fillWidth: true
+            implicitHeight: Style.space(38)
+            text: root.working ? "Connecting…" : "Connect"
+            iconText: "󰅟"
+            fontFamily: root.fontFamily
+            foreground: root.foreground
+            bordered: true
+            enabled: !root.working && root.remoteName.trim() !== "" && icloudUser.text.trim() !== "" && icloudPass.text !== ""
+            opacity: enabled ? 1 : 0.45
+            onClicked: root.submitCredentials({ apple_id: icloudUser.text.trim(), password: icloudPass.text, service: "drive" })
+          }
+        }
+
+        BorderSurface {
+          visible: root.waitingPrompt
+          Layout.fillWidth: true
+          implicitHeight: icloud2faCol.implicitHeight + Style.space(16)
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.accent, 0.1)
+          borderSpec: Border.controlSpec("focus", root.foreground, Commons.Color.accent)
+
+          ColumnLayout {
+            id: icloud2faCol
+            anchors {
+              fill: parent
+              margins: Style.space(10)
+            }
+            spacing: Style.space(6)
+
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              text: "Two-factor verification"
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              color: root.foreground
+            }
+
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              text: root.auth.promptHelp || "Enter the 6-digit verification code sent to your Apple device."
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              color: root.dim
+              wrapMode: Text.WordWrap
+            }
+
+            TextField {
+              id: icloudCode
+              Layout.fillWidth: true
+              placeholderText: "123456"
+              onAccepted: if (icloudCode.text.trim() !== "" && !root.working) root.submitPrompt(icloudCode.text)
+            }
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              Button {
+                text: root.working ? "Verifying…" : "Verify"
+                iconText: "󰄬"
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                foreground: root.foreground
+                bordered: true
+                enabled: !root.working && icloudCode.text.trim() !== ""
+                opacity: enabled ? 1 : 0.45
+                onClicked: root.submitPrompt(icloudCode.text)
+              }
+
+              Item { Layout.fillWidth: true }
+
+              Button {
+                text: "Cancel"
+                fontFamily: root.fontFamily
+                fontSize: Style.font.caption
+                foreground: root.dim
+                bordered: false
+                onClicked: {
+                  icloudCode.text = ""
+                  root.backend.dismissAuth()
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // B0c. Umbrel (SFTP over SSH)
+      ColumnLayout {
+        visible: root.selectedProvider !== null && root.selectedProvider.id === "umbrel"
+        Layout.fillWidth: true
+        spacing: Style.space(6)
+
+        BorderSurface {
+          Layout.fillWidth: true
+          implicitHeight: umbrelHintCol.implicitHeight + Style.space(14)
+          radius: Style.cornerRadius
+          color: Qt.rgba(1, 1, 1, 0.03)
+          borderSpec: Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+
+          ColumnLayout {
+            id: umbrelHintCol
+            anchors {
+              fill: parent
+              margins: Style.space(8)
+            }
+            spacing: Style.space(4)
+
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              text: "Connects to your Umbrel over SFTP using your existing SSH key. Leave password blank for key-based SSH."
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - Style.space(1)
+              color: root.dim
+              wrapMode: Text.WordWrap
+            }
+          }
+        }
+
+        FieldLabel { text: "Host" }
+        TextField {
+          id: umbrelHost
+          Layout.fillWidth: true
+          text: "umbrel.local"
+          placeholderText: "umbrel.local"
+        }
+
+        FieldLabel { text: "Username" }
+        TextField {
+          id: umbrelUser
+          Layout.fillWidth: true
+          text: "umbrel"
+          placeholderText: "umbrel"
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          FieldLabel { text: "Password (optional)" }
+          Item { Layout.fillWidth: true }
+          Button {
+            text: root.showPassword ? "Hide" : "Show"
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption - Style.space(2)
+            foreground: root.dim
+            bordered: false
+            onClicked: root.showPassword = !root.showPassword
+          }
+        }
+        TextField {
+          id: umbrelPass
+          Layout.fillWidth: true
+          placeholderText: "Leave blank to use SSH key"
+          password: !root.showPassword
+        }
+
+        Button {
+          Layout.fillWidth: true
+          implicitHeight: Style.space(38)
+          text: root.working ? "Connecting…" : "Connect"
+          iconText: "󰒋"
+          fontFamily: root.fontFamily
+          foreground: root.foreground
+          bordered: true
+          enabled: !root.working && root.remoteName.trim() !== "" && umbrelHost.text.trim() !== "" && umbrelUser.text.trim() !== ""
+          opacity: enabled ? 1 : 0.45
+          onClicked: root.submitCredentials({ host: umbrelHost.text.trim(), user: umbrelUser.text.trim(), pass: umbrelPass.text })
         }
       }
 

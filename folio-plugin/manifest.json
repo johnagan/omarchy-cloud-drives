@@ -1,0 +1,6 @@
+{
+  "folio": 1,
+  "requires": ["cloud-drives", "jq"],
+  "poll": { "command": ["./drives"], "every": 5 },
+  "section": { "title": "Cloud Drives", "rows": "all" }
+}

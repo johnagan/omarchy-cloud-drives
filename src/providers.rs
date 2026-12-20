@@ -27,11 +27,13 @@ pub fn provider_by_id(id: &str) -> Option<ProviderMeta> {
     let (name, rclone_type, glyph, color, auth) = match id {
         "drive" => ("Google Drive", "drive", "󰊭", "#4285F4", "oauth"),
         "fastmail" => ("Fastmail", "webdav", "󰇮", "#2153A3", "credentials"),
+        "iclouddrive" => ("iCloud Drive", "iclouddrive", "󰅟", "#3E82F4", "credentials"),
         "onedrive" => ("Microsoft OneDrive", "onedrive", "󰏊", "#0078D4", "oauth"),
         "dropbox" => ("Dropbox", "dropbox", "\u{f16b}", "#0061FF", "oauth"),
         "box" => ("Box", "box", "󰉉", "#0061D5", "oauth"),
         "pcloud" => ("pCloud", "pcloud", "󰅟", "#14BF96", "oauth"),
         "nextcloud" => ("Nextcloud", "webdav", "󰒋", "#0082C9", "credentials"),
+        "umbrel" => ("Umbrel", "sftp", "󰒋", "#5351F3", "credentials"),
         "webdav" => ("WebDAV", "webdav", "󰒋", "#7E57C2", "credentials"),
         "s3" => ("S3 storage", "s3", "󰋊", "#FF9900", "credentials"),
         "protondrive" => ("Proton Drive", "protondrive", "󰅟", "#6D4AFF", "credentials"),
@@ -70,6 +72,15 @@ pub fn detect(remote: &Map<String, Value>) -> ProviderMeta {
         "fastmail"
     } else if rtype == "webdav" && matches!(vendor.as_str(), "nextcloud" | "owncloud") {
         "nextcloud"
+    } else if rtype == "sftp"
+        && ["description", "host", "ssh", "user"].iter().any(|k| {
+            remote
+                .get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(|v| v.to_lowercase().contains("umbrel"))
+        })
+    {
+        "umbrel"
     } else {
         rtype.as_str()
     };

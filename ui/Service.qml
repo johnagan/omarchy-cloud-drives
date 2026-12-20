@@ -27,7 +27,7 @@ Item {
                            attention: 0, uploads: 0 })
   property var transfers: ({ count: 0, speed: 0, names: [] })
   property var recent: []
-  property var auth: ({ busy: false, waiting: false, url: "", error: "", success: "", remote: "" })
+  property var auth: ({ busy: false, waiting: false, url: "", promptState: "", promptHelp: "", error: "", success: "", remote: "" })
   property var statePaths: ({})
   property int backupFiles: 0
   // Never-synced patterns in filters.txt, and how many rules it has besides
@@ -276,6 +276,10 @@ Item {
   function addCredentials(name, provider, options, mountPath, stream, mode) {
     act("add_credentials", { name: name, provider: provider, options: options, mount_path: mountPath || "",
                              enabled: stream !== false, mode: mode || "stream" }, "")
+  }
+  function continueAuth(name, provider, state, result, mountPath, stream, mode) {
+    act("continue_auth", { name: name, provider: provider, state: state, result: result, mount_path: mountPath || "",
+                           enabled: stream !== false, mode: mode || "stream" }, "")
   }
   function cancelAuth() { request("cancel_auth", {}) }
   function dismissAuth() { request("dismiss_auth", {}) }
