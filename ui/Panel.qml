@@ -18,9 +18,8 @@ Panel {
   // The plugin's root folder, wherever it was installed (copy, symlink or git clone)
   readonly property string pluginDir: decodeURIComponent(String(Qt.resolvedUrl("..")).replace(/^file:\/\//, "")).replace(/\/$/, "")
 
-  // The theme has no green or amber, so these muted tones sit next to Commons.Color.urgent
-  readonly property color statusColor: root.service.statusState === "error" ? root.urgent
-                                       : (root.service.statusState === "online" ? "#6fa96f" : "#c9a24a")
+  // Follow the active theme: bar foreground normally, theme urgent when something needs attention
+  readonly property color statusColor: root.service.statusState === "error" ? root.urgent : root.foreground
 
   readonly property string barTooltipText: {
     if (!root.service.connected) return "Clouds: " + (root.service.startError || "starting…")
