@@ -69,14 +69,43 @@ Item {
           { id: "", glyph: "󰅟", label: "Other…" }
         ]
 
-        Button {
+        Rectangle {
           required property var modelData
-          iconText: modelData.glyph
-          text: modelData.label
-          fontFamily: root.fontFamily
-          foreground: root.foreground
-          bordered: true
-          onClicked: root.addProvider(modelData.id)
+          implicitHeight: Style.space(34)
+          implicitWidth: quickRow.implicitWidth + Style.space(20)
+          radius: Style.cornerRadius
+          color: Qt.rgba(1, 1, 1, 0.04)
+          border.width: 1
+          border.color: quickMouse.containsMouse ? Commons.Color.accent : Qt.alpha(root.foreground, 0.25)
+
+          MouseArea {
+            id: quickMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.addProvider(modelData.id)
+          }
+
+          RowLayout {
+            id: quickRow
+            anchors.centerIn: parent
+            spacing: Style.space(6)
+
+            ProviderIcon {
+              providerId: modelData.id
+              glyph: modelData.glyph
+              color: root.foreground
+              fontFamily: root.fontFamily
+              iconSize: Style.font.icon
+            }
+
+            Text {
+              text: modelData.label
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              color: root.foreground
+            }
+          }
         }
       }
     }

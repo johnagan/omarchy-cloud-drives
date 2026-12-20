@@ -135,12 +135,13 @@ Item {
         elide: Text.ElideRight
       }
 
-      Text {
+      ProviderIcon {
         visible: root.selectedProvider !== null
-        text: root.selectedProvider ? root.selectedProvider.glyph : ""
+        providerId: root.selectedProvider ? root.selectedProvider.id : ""
+        glyph: root.selectedProvider ? root.selectedProvider.glyph : ""
         color: root.selectedProvider ? root.selectedProvider.color : Commons.Color.accent
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.heading
+        fontFamily: root.fontFamily
+        iconSize: Style.font.heading
       }
     }
 
@@ -230,12 +231,13 @@ Item {
               radius: Style.cornerRadius
               color: Qt.alpha(modelData.color, 0.15)
 
-              Text {
+              ProviderIcon {
                 anchors.centerIn: parent
-                text: modelData.glyph
+                providerId: modelData.id
+                glyph: modelData.glyph
                 color: modelData.color
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.icon
+                fontFamily: root.fontFamily
+                iconSize: Style.font.icon
               }
             }
 

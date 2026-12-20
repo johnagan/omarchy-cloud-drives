@@ -107,12 +107,13 @@ Item {
           color: root.drive.color ? Qt.alpha(root.drive.color, 0.15) : Qt.rgba(1, 1, 1, 0.08)
         }
 
-        Text {
+        ProviderIcon {
           anchors.centerIn: parent
-          text: root.drive.glyph || "󰅟"
+          providerId: root.drive.providerId || ""
+          glyph: root.drive.glyph || "󰅟"
           color: root.drive.color || root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.icon
+          fontFamily: root.fontFamily
+          iconSize: Style.font.icon
         }
       }
 
