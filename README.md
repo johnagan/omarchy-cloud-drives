@@ -1,12 +1,18 @@
 # Cloud Drives
 
-An Omarchy bar widget and Rust background service, built on [rclone](https://rclone.org), for streaming and two-way syncing your cloud drives:
+An Omarchy bar widget, Folio sidebar plugin, and Rust background service, built on [rclone](https://rclone.org), for streaming and two-way syncing your cloud drives:
 
-- **One folder per cloud in `~/Cloud`.** Every connected drive gets its own folder (e.g. `~/Cloud/GoogleDrive`, `~/Cloud/Fastmail`) and each connection is set to either **Stream** or **Sync** mode in its connection settings.
+<p align="center">
+  <img src="docs/images/panel.png" alt="Cloud Drives panel" width="420" valign="top" />
+  <img src="docs/images/add-drive.png" alt="Connect a cloud drive" width="420" valign="top" />
+</p>
+
+- **One folder per cloud in `~/Cloud`.** Every connected drive gets its own folder (e.g. `~/Cloud/GoogleDrive`, `~/Cloud/Fastmail`, `~/Cloud/Umbrel`) and each connection is set to either **Stream** or **Sync** mode in its connection settings.
   - **Stream:** mounted on demand via FUSE — files download when opened and live in the VFS cache, using almost no disk space.
   - **Sync:** kept as a real local folder on this device, synced both ways via `rclone bisync` with instant Linux `inotify` triggers, conflict preservation, and 30-day local backups.
   - **Folder filtering:** in each drive's connection settings, choose **Choose folders…** to include only specific cloud folders or exclude selected ones from stream/sync.
-- **First-class providers:** Google Drive (with guided own OAuth client setup), **Fastmail Files (WebDAV)**, Microsoft OneDrive, Dropbox, Nextcloud / ownCloud, WebDAV, Box, pCloud, S3-compatible storage (AWS, MinIO, Cloudflare R2), Proton Drive, and any remote already configured in `rclone`.
+- **Folio sidebar integration (`folio-plugin/`):** automatically adds a **Cloud Drives** section in Omarchy's Folio file browser listing every enabled drive with its brand icon.
+- **First-class providers:** Google Drive (with guided own OAuth client setup), **Fastmail Files (WebDAV)**, iCloud Drive, Microsoft OneDrive, Dropbox, **Umbrel (SSH / SFTP)**, Nextcloud / ownCloud, S3-compatible storage (AWS, MinIO, Cloudflare R2), Box, pCloud, Proton Drive, WebDAV, and any remote already configured in `rclone`.
 
 ## Architecture
 
