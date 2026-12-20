@@ -326,9 +326,8 @@ Item {
               root.setFoldersOpen(drive.name, open)
               if (open) root.reveal(folderList)
             }
-            // The folder about to be added shows when the panel comes back
-            onKeepFolderRequested: function(remote) {
-              root.setFoldersOpen(remote, true)
+            // The folder filter picker opens from the drive's connection settings
+            onChooseFoldersRequested: function(remote) {
               root.openBrowse(remote)
             }
             onClientIdRequested: function(remote) { root.openClient(remote) }

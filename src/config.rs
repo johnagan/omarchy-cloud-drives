@@ -76,6 +76,12 @@ pub struct RemoteConfig {
     pub stream: Option<bool>,
     #[serde(default)]
     pub mount_path: Option<String>,
+    /// Folder selection for stream/sync: "all" (default), "include" (only selected), or "exclude"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_mode: Option<String>,
+    /// Relative cloud folder paths included/excluded, e.g. ["Documents", "Photos/2024"]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_selection: Vec<String>,
     #[serde(default)]
     pub folders: Vec<FolderSpec>,
     #[serde(default)]
@@ -104,6 +110,52 @@ impl RemoteConfig {
         }
         self.stream.unwrap_or(false)
     }
+
+    pub fn folder_mode(&self) -> &str {
+        match self.folder_mode.as_deref() {
+            Some("include") => "include",
+            Some("exclude") => "exclude",
+            _ => "all",
+        }
+    }
+}
+
+pub fn clean_folder_path(raw: &str) -> Option<String> {
+    let parts: Vec<&str> = raw
+        .split('/')
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    if parts.is_empty() || parts.contains(&"..") {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+pub fn normalize_folder_selection<I, S>(raw: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut cleaned: Vec<String> = raw
+        .into_iter()
+        .filter_map(|s| clean_folder_path(s.as_ref()))
+        .collect();
+    cleaned.sort();
+    cleaned.dedup();
+    cleaned.sort_by_key(|p| p.split('/').count());
+    let mut out: Vec<String> = Vec::new();
+    for p in cleaned {
+        if out
+            .iter()
+            .any(|q| p == *q || p.starts_with(&format!("{q}/")))
+        {
+            continue;
+        }
+        out.push(p);
+    }
+    out.sort();
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -420,6 +472,21 @@ pub fn normalize_remote_value(entry: &Value) -> RemoteConfig {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string);
+    let folder_mode = obj
+        .get("folder_mode")
+        .and_then(Value::as_str)
+        .map(|s| match s {
+            "include" => "include".to_string(),
+            "exclude" => "exclude".to_string(),
+            _ => "all".to_string(),
+        });
+    let folder_selection = obj
+        .get("folder_selection")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            normalize_folder_selection(arr.iter().filter_map(Value::as_str))
+        })
+        .unwrap_or_default();
     let mut hidden_hints: Vec<String> = obj
         .get("hidden_hints")
         .and_then(Value::as_array)
@@ -438,6 +505,8 @@ pub fn normalize_remote_value(entry: &Value) -> RemoteConfig {
         enabled,
         stream: legacy_stream,
         mount_path,
+        folder_mode,
+        folder_selection,
         folders,
         hidden_hints,
     }
@@ -640,5 +709,34 @@ pub fn load_state() -> SavedState {
 pub fn save_state(state: &SavedState) {
     if let Err(e) = write_json_atomic(&paths::state_file(), state) {
         log_warn!("could not save state: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_folder_selection() {
+        let got = normalize_folder_selection([
+            "/Documents/",
+            "Documents",
+            "Documents/Notes",
+            " Photos / 2024/ ",
+            "../escape",
+            "",
+            "..",
+        ]);
+        assert_eq!(got, vec!["Documents".to_string(), "Photos/2024".to_string()]);
+    }
+
+    #[test]
+    fn remote_config_defaults_and_accessors() {
+        let rc = RemoteConfig::default();
+        assert_eq!(rc.mode(), "stream");
+        assert_eq!(rc.folder_mode(), "all");
+        assert!(!rc.is_enabled());
+        assert!(rc.is_stream());
+        assert!(!rc.is_sync());
     }
 }

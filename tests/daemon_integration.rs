@@ -324,6 +324,84 @@ fn cloud_folder_layout_and_mode_switching() {
         sb.home.join("Cloud/MyFastmail").to_string_lossy()
     );
 
+    // Pick folders to include (normalizing parent/child duplicates)
+    let sock_path = sb.runtime.join("cloud-drives").join("daemon.sock");
+    let rpc = |cmd: &str, args: Value| -> Value {
+        let mut stream = UnixStream::connect(&sock_path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap(); // initial state
+        writeln!(
+            stream,
+            "{}",
+            json!({"id": 1, "cmd": cmd, "args": args})
+        )
+        .unwrap();
+        stream.flush().unwrap();
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["type"] == "reply" && v["id"] == 1 {
+                return v;
+            }
+        }
+    };
+
+    let r = rpc(
+        "set_drive_folders",
+        json!({
+            "remote": "MyFastmail",
+            "folder_mode": "include",
+            "folder_selection": ["Documents", "Documents/Notes", "Photos"]
+        }),
+    );
+    assert_eq!(r["ok"], true, "reply: {r}");
+    let st: Value = serde_json::from_slice(
+        &sb.cmd().args(["status", "--json"]).output().unwrap().stdout,
+    )
+    .unwrap();
+    let d = st["drives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "MyFastmail")
+        .unwrap();
+    assert_eq!(d["folderMode"], "include");
+    assert_eq!(d["folderSelection"], json!(["Documents", "Photos"]));
+    let folders = d["folders"].as_array().unwrap();
+    assert_eq!(folders.len(), 2);
+    assert!(folders.iter().any(|f| f["path"] == "Documents"));
+    assert!(folders.iter().any(|f| f["path"] == "Photos"));
+
+    // Exclude mode returns to a single root sync folder with folder excludes
+    let r = rpc(
+        "set_drive_folders",
+        json!({
+            "remote": "MyFastmail",
+            "folder_mode": "exclude",
+            "folder_selection": ["Archive"]
+        }),
+    );
+    assert_eq!(r["ok"], true, "reply: {r}");
+    let st: Value = serde_json::from_slice(
+        &sb.cmd().args(["status", "--json"]).output().unwrap().stdout,
+    )
+    .unwrap();
+    let d = st["drives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "MyFastmail")
+        .unwrap();
+    assert_eq!(d["folderMode"], "exclude");
+    assert_eq!(d["folderSelection"], json!(["Archive"]));
+    assert_eq!(d["folders"].as_array().unwrap().len(), 1);
+    assert_eq!(d["folders"][0]["path"], "");
+
     // Switch back to stream mode: sync folder is removed from config
     let out = sb
         .cmd()

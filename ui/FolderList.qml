@@ -21,7 +21,6 @@ Item {
   property bool animate: true
 
   signal toggled()
-  signal keepFolderRequested()
   signal filtersRequested()
 
   readonly property color dim: Qt.darker(foreground, 1.6)
@@ -108,7 +107,7 @@ Item {
 
         Text {
           textFormat: Text.PlainText
-          text: "Local folders"
+          text: "Synced folders"
           color: headerMouse.containsMouse ? Qt.lighter(root.foreground, 1.4) : root.foreground
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
@@ -182,34 +181,6 @@ Item {
         onFiltersRequested: root.filtersRequested()
         Behavior on Layout.preferredHeight { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         Behavior on opacity { NumberAnimation { duration: 140 } }
-      }
-    }
-
-    // At the end of the open list, or on its own when the drive keeps no folders yet
-    Item {
-      readonly property bool shown: root.open || root.folders.length === 0
-      Layout.fillWidth: true
-      Layout.leftMargin: root.folders.length > 0 ? root.childIndent : 0
-      Layout.preferredHeight: shown ? keepButton.implicitHeight : 0
-      implicitHeight: keepButton.implicitHeight
-      visible: Layout.preferredHeight > 0.5
-      opacity: shown ? 1 : 0
-      clip: true
-      Behavior on Layout.preferredHeight { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-      Behavior on opacity { NumberAnimation { duration: 140 } }
-
-      Button {
-        id: keepButton
-        horizontalPadding: Style.space(8)
-        iconText: "󰐕"
-        iconSize: Style.font.body
-        text: "Keep a folder on this device"
-        tooltipText: "Pick a cloud folder to have locally: instant and available offline, synced both ways"
-        fontFamily: root.fontFamily
-        fontSize: Style.font.caption
-        foreground: Qt.darker(root.foreground, 1.45)
-        bordered: false
-        onClicked: root.keepFolderRequested()
       }
     }
   }

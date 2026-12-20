@@ -113,7 +113,7 @@ impl Daemon {
     }
 
     async fn mount_drive(self: &Arc<Self>, name: &str) {
-        let (mp, label, cache_max_size_gb, cache_max_age, cache_min_free_gb) = {
+        let (mp, label, cache_max_size_gb, cache_max_age, cache_min_free_gb, filter_rules) = {
             let mut st = self.state.lock().unwrap();
             let mp = Self::desired_mount_point_of(&st, name)
                 .to_string_lossy()
@@ -127,13 +127,35 @@ impl Daemon {
             let cms = st.cfg.cache_max_size_gb;
             let cma = st.cfg.cache_max_age.clone();
             let cmf = st.cfg.cache_min_free_gb;
+            let (folder_mode, folder_selection) = st
+                .cfg
+                .remotes
+                .get(name)
+                .map(|rc| (rc.folder_mode().to_string(), rc.folder_selection.clone()))
+                .unwrap_or_else(|| ("all".to_string(), Vec::new()));
             if let Some(d) = st.drives.get_mut(name) {
                 d.mount_state = "mounting".to_string();
                 d.error.clear();
                 d.error_kind.clear();
             }
-            (mp, label, cms, cma, cmf)
+            let filter_rules: Vec<String> = match folder_mode.as_str() {
+                "include" if !folder_selection.is_empty() => {
+                    let mut rules: Vec<String> = folder_selection
+                        .iter()
+                        .map(|p| format!("+ /{p}/**"))
+                        .collect();
+                    rules.push("- **".to_string());
+                    rules
+                }
+                "exclude" if !folder_selection.is_empty() => folder_selection
+                    .iter()
+                    .map(|p| format!("- /{p}/**"))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (mp, label, cms, cma, cmf, filter_rules)
         };
+
         self.mark();
 
         let mp_k = mp.clone();
@@ -227,19 +249,18 @@ impl Daemon {
             "VolumeName": label,
             "AsyncRead": true,
         });
+        let mut mount_params = json!({
+            "fs": fs_name,
+            "mountPoint": mp,
+            "vfsOpt": vfs_opt,
+            "mountOpt": mount_opt,
+        });
+        if !filter_rules.is_empty() {
+            mount_params["_filter"] = json!({ "FilterRule": filter_rules });
+        }
 
         if let Err(e) = self
-            .rc(
-                "mount/mount",
-                json!({
-                    "fs": fs_name,
-                    "mountPoint": mp,
-                    "vfsOpt": vfs_opt,
-                    "mountOpt": mount_opt,
-                }),
-                MOUNT_TIMEOUT,
-                None,
-            )
+            .rc("mount/mount", mount_params, MOUNT_TIMEOUT, None)
             .await
         {
             let msg = util::clean_error(&e.message, 300);

@@ -24,7 +24,7 @@ Item {
   // Off while the panel is closed: spinners in a hidden window still tick
   property bool animate: true
 
-  signal keepFolderRequested(string remote)
+  signal chooseFoldersRequested(string remote)
   signal clientIdRequested(string remote)
   signal filtersRequested()
   signal foldersToggled()
@@ -284,6 +284,45 @@ Item {
           font.pixelSize: Style.font.caption - Style.space(1)
           color: root.dim
           wrapMode: Text.WordWrap
+        }
+
+        Text {
+          Layout.topMargin: Style.space(4)
+          text: "Folders"
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          color: Qt.darker(root.foreground, 1.4)
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Style.space(8)
+
+          Text {
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: {
+              var mode = root.drive.folderMode || "all"
+              var sel = root.drive.folderSelection || []
+              if (mode === "include" && sel.length > 0) return "Only: " + sel.join(", ")
+              if (mode === "exclude" && sel.length > 0) return "Except: " + sel.join(", ")
+              return "All folders"
+            }
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            color: root.dim
+            elide: Text.ElideRight
+          }
+
+          Button {
+            text: "Choose folders…"
+            iconText: "󰉋"
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            foreground: root.foreground
+            bordered: true
+            onClicked: root.chooseFoldersRequested(root.drive.name)
+          }
         }
 
         Text {
@@ -592,7 +631,6 @@ Item {
       home: root.home
       animate: root.animate
       onToggled: root.foldersToggled()
-      onKeepFolderRequested: root.keepFolderRequested(root.drive.name)
       onFiltersRequested: root.filtersRequested()
     }
   }

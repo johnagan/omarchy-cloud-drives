@@ -196,7 +196,11 @@ Item {
   }
   function setDriveMode(remote, mode) {
     act("set_drive", { remote: remote, mode: mode, enabled: true },
-        (mode === "sync" ? "Switching " : "Switching ") + remote + " to " + mode + "…")
+        "Switching " + remote + " to " + mode + "…")
+  }
+  function setDriveFolders(remote, folderMode, selection, onDone) {
+    act("set_drive_folders", { remote: remote, folder_mode: folderMode || "all",
+                               folder_selection: selection || [] }, "Saving folders…", onDone)
   }
   function setDriveEnabled(remote, enabled) {
     var on = enabled === true

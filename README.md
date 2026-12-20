@@ -4,7 +4,8 @@ An Omarchy bar widget and Rust background service, built on [rclone](https://rcl
 
 - **One folder per cloud in `~/Cloud`.** Every connected drive gets its own folder (e.g. `~/Cloud/GoogleDrive`, `~/Cloud/Fastmail`) and each connection is set to either **Stream** or **Sync** mode in its connection settings.
   - **Stream:** mounted on demand via FUSE — files download when opened and live in the VFS cache, using almost no disk space.
-  - **Sync:** kept as a real local folder on this device, synced both ways via `rclone bisync` with instant Linux `inotify` triggers, conflict preservation, and 30-day local backups. You can also keep only chosen subfolders if you prefer.
+  - **Sync:** kept as a real local folder on this device, synced both ways via `rclone bisync` with instant Linux `inotify` triggers, conflict preservation, and 30-day local backups.
+  - **Folder filtering:** in each drive's connection settings, choose **Choose folders…** to include only specific cloud folders or exclude selected ones from stream/sync.
 - **First-class providers:** Google Drive (with guided own OAuth client setup), **Fastmail Files (WebDAV)**, Microsoft OneDrive, Dropbox, Nextcloud / ownCloud, WebDAV, Box, pCloud, S3-compatible storage (AWS, MinIO, Cloudflare R2), Proton Drive, and any remote already configured in `rclone`.
 
 ## Architecture

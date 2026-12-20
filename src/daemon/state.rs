@@ -173,6 +173,8 @@ impl Daemon {
                 0.0
             };
             let mode = if sync_mode { "sync" } else { "stream" };
+            let folder_mode = c.map(|rc| rc.folder_mode()).unwrap_or("all");
+            let folder_selection = c.map(|rc| rc.folder_selection.clone()).unwrap_or_default();
 
             drives_json.push(json!({
                 "name": name,
@@ -186,6 +188,8 @@ impl Daemon {
                 "sync": sync_mode,
                 "enabled": enabled,
                 "stream": stream_on,
+                "folderMode": folder_mode,
+                "folderSelection": folder_selection,
                 "mountState": mount_state,
                 "mounted": d.mount_state == "mounted",
                 "mountPath": Self::desired_mount_point_of(st, name).to_string_lossy(),

@@ -518,14 +518,27 @@ impl Daemon {
     }
 
     pub fn filters_of_locked(st: &DaemonState, f: &Folder) -> (PathBuf, String) {
-        if !f.excludes.is_empty() {
+        let (path, mut text) = if !f.excludes.is_empty() {
             (
                 paths::folder_filters_file(&f.id),
                 filters::override_text(&f.excludes),
             )
         } else {
             (paths::filters_file(), st.global_filters.clone())
+        };
+        if f.path.is_empty()
+            && let Some(rc) = st.cfg.remotes.get(&f.remote)
+            && rc.folder_mode() == "exclude"
+            && !rc.folder_selection.is_empty()
+        {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            for sel in &rc.folder_selection {
+                text.push_str(&format!("- /{sel}\n- /{sel}/**\n"));
+            }
         }
+        (path, text)
     }
 
     pub fn matcher_for(st: &mut DaemonState, fid: &str) -> Matcher {
@@ -533,11 +546,18 @@ impl Daemon {
             let Some(f) = st.folders.get(fid) else {
                 return Matcher::new("");
             };
-            let k = if f.excludes.is_empty() {
+            let drive_key = st
+                .cfg
+                .remotes
+                .get(&f.remote)
+                .map(|rc| format!("{}:{}", rc.folder_mode(), rc.folder_selection.join(",")))
+                .unwrap_or_default();
+            let base_key = if f.excludes.is_empty() {
                 st.global_md5.clone()
             } else {
                 f.excludes.join("\n")
             };
+            let k = format!("{base_key}|{drive_key}");
             if let Some((cached_key, cached_m)) = st.matchers.get(fid)
                 && *cached_key == k
             {

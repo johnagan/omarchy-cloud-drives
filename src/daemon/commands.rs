@@ -5,6 +5,7 @@ use crate::daemon::types::{CLIENT_LINE_LIMIT, RECENT_FRESH, SYSTEM_DIRS, UserErr
 use crate::daemon::{Daemon, DaemonState};
 use crate::{config, log_error, paths, util};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -108,6 +109,7 @@ impl Daemon {
             "unmount_anyway" => self.cmd_unmount_anyway(&args).await,
             "takeover" => self.cmd_takeover(&args).await,
             "set_drive" => self.cmd_set_drive(&args).await,
+            "set_drive_folders" => self.cmd_set_drive_folders(&args).await,
             "browse" => self.cmd_browse(&args).await,
             "folder_size" => self.cmd_folder_size(&args).await,
             "add_folder" => self.cmd_add_folder(&args).await,
@@ -558,6 +560,185 @@ impl Daemon {
         Ok(json!({ "message": format!("{name} is now streamed by {}", paths::APP_NAME) }))
     }
 
+    pub fn desired_sync_folder_specs(st: &DaemonState, name: &str) -> Vec<config::FolderSpec> {
+        let Some(rc) = st.cfg.remotes.get(name) else {
+            return Vec::new();
+        };
+        let cloud_root = Self::cloud_root_of(st);
+        let default_local = |p: &str| -> String {
+            if p.is_empty() {
+                cloud_root.join(name).to_string_lossy().into_owned()
+            } else {
+                cloud_root.join(name).join(p).to_string_lossy().into_owned()
+            }
+        };
+        let existing: HashMap<String, config::FolderSpec> = rc
+            .folders
+            .iter()
+            .map(|f| (f.path.clone(), f.clone()))
+            .collect();
+        let selected = if rc.folder_mode() == "include" && !rc.folder_selection.is_empty() {
+            rc.folder_selection.clone()
+        } else {
+            vec![String::new()]
+        };
+        let mut out = Vec::new();
+        for path in selected {
+            if let Some(mut f) = existing.get(&path).cloned() {
+                if f.local.is_empty() {
+                    f.local = default_local(&path);
+                }
+                out.push(f);
+            } else {
+                out.push(config::FolderSpec {
+                    id: config::new_id(),
+                    path: path.clone(),
+                    local: default_local(&path),
+                    paused: false,
+                    label: None,
+                    excludes: None,
+                });
+            }
+        }
+        out
+    }
+
+    pub async fn cmd_set_drive_folders(
+        self: &Arc<Self>,
+        args: &Value,
+    ) -> Result<Value, UserError> {
+        let remote = args
+            .get("remote")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mode_raw = args
+            .get("folder_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("all")
+            .trim();
+        let mode = match mode_raw {
+            "include" => "include",
+            "exclude" => "exclude",
+            _ => "all",
+        };
+        let raw_sel: Vec<String> = args
+            .get("folder_selection")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selection = if mode == "all" {
+            Vec::new()
+        } else {
+            config::normalize_folder_selection(&raw_sel)
+        };
+
+        struct Change {
+            name: String,
+            was_sync: bool,
+            was_enabled: bool,
+            removed_ids: Vec<String>,
+            need_rebuild: bool,
+            unmount_first: bool,
+            lock: Arc<tokio::sync::Mutex<()>>,
+        }
+
+        let change = {
+            let mut st = self.state.lock().unwrap();
+            let name = Self::drive_name_from_args(&st, &json!({ "remote": remote }))?;
+            let (is_sync, is_enabled, was_mounted) = {
+                let rc = st.cfg.remotes.get(&name);
+                let is_sync = rc.is_some_and(|r| r.is_sync());
+                let is_enabled = rc.is_some_and(|r| r.is_enabled());
+                let mounted = st
+                    .drives
+                    .get(&name)
+                    .is_some_and(|d| d.mount_state == "mounted");
+                (is_sync, is_enabled, mounted)
+            };
+            let old_ids: HashSet<String> = st
+                .cfg
+                .remotes
+                .get(&name)
+                .map(|r| r.folders.iter().map(|f| f.id.clone()).collect())
+                .unwrap_or_default();
+            {
+                let rc = Self::remote_cfg_mut(&mut st, &name);
+                rc.folder_mode = Some(mode.to_string());
+                rc.folder_selection = selection.clone();
+            }
+            let mut need_rebuild = false;
+            let mut removed_ids = Vec::new();
+            let mut unmount_first = false;
+            if is_sync {
+                let new_specs = Self::desired_sync_folder_specs(&st, &name);
+                let new_ids: HashSet<String> = new_specs.iter().map(|f| f.id.clone()).collect();
+                removed_ids = old_ids
+                    .into_iter()
+                    .filter(|id| !new_ids.contains(id))
+                    .collect();
+                if let Some(rc) = st.cfg.remotes.get_mut(&name) {
+                    rc.folders = new_specs;
+                }
+                need_rebuild = true;
+            } else if was_mounted && is_enabled {
+                unmount_first = true;
+            }
+            Self::save_cfg_locked(&st);
+            let lock = st
+                .drives
+                .get(&name)
+                .map(|d| Arc::clone(&d.lock))
+                .ok_or_else(|| UserError::new(format!("No drive named '{name}'")))?;
+            Change {
+                name,
+                was_sync: is_sync,
+                was_enabled: is_enabled,
+                removed_ids,
+                need_rebuild,
+                unmount_first,
+                lock,
+            }
+        };
+
+        for id in &change.removed_ids {
+            self.cancel_sync(id, 30.0).await;
+        }
+        if change.unmount_first {
+            let _guard = change.lock.lock().await;
+            let _ = self.unmount_drive(&change.name, false).await;
+        }
+        if change.need_rebuild {
+            self.rebuild_folders();
+        }
+        if change.was_sync {
+            if change.was_enabled {
+                let fids: Vec<String> = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .folders
+                    .values()
+                    .filter(|f| f.remote == change.name)
+                    .map(|f| f.id.clone())
+                    .collect();
+                for fid in fids {
+                    self.ensure_watching(&fid);
+                }
+                self.wake_scheduler();
+            }
+        } else if change.unmount_first {
+            self.reconcile_drive(&change.name, true, false).await;
+        }
+        self.mark();
+        Ok(json!({ "message": "Saved" }))
+    }
+
     async fn cmd_set_drive(self: &Arc<Self>, args: &Value) -> Result<Value, UserError> {
         struct DriveChange {
             name: String,
@@ -681,28 +862,23 @@ impl Daemon {
                     if original_mounted {
                         unmount_needed = true;
                     }
-                    let has_folders = st
+                    let old_ids: Vec<String> = st
                         .cfg
                         .remotes
                         .get(&name)
-                        .is_some_and(|r| !r.folders.is_empty());
-                    if !has_folders {
-                        let fid = config::new_id();
-                        let desired = Self::desired_mount_point_of(&st, &name)
-                            .to_string_lossy()
-                            .into_owned();
-                        Self::remote_cfg_mut(&mut st, &name)
-                            .folders
-                            .push(config::FolderSpec {
-                                id: fid,
-                                path: String::new(),
-                                local: desired,
-                                paused: false,
-                                label: None,
-                                excludes: None,
-                            });
-                        need_rebuild = true;
+                        .map(|r| r.folders.iter().map(|f| f.id.clone()).collect())
+                        .unwrap_or_default();
+                    let new_specs = Self::desired_sync_folder_specs(&st, &name);
+                    let new_ids: HashSet<String> =
+                        new_specs.iter().map(|f| f.id.clone()).collect();
+                    folder_ids_to_cancel = old_ids
+                        .into_iter()
+                        .filter(|id| !new_ids.contains(id))
+                        .collect();
+                    if let Some(rc) = st.cfg.remotes.get_mut(&name) {
+                        rc.folders = new_specs;
                     }
+                    need_rebuild = true;
                 } else {
                     let fids: Vec<String> = st
                         .cfg

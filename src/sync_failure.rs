@@ -134,7 +134,7 @@ pub fn diagnose(err: &str, text: &str, run: &Run) -> Diagnosis {
         return Diagnosis {
             action: Action::Attention,
             code: "too_long".to_string(),
-            message: "The paths are too long for bisync's state files. Keep a folder higher up, or use a shorter local path.".to_string(),
+            message: "The paths are too long for bisync's state files. Sync a folder higher up, or use a shorter local path.".to_string(),
             ..base
         };
     }

@@ -6,7 +6,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
-// Browse a drive's folders and choose one to keep on this device.
+// Browse a cloud drive's folders and choose which are included/excluded for stream or sync.
 Item {
   id: root
 
@@ -21,15 +21,8 @@ Item {
   property var dirs: []
   property bool loading: false
   property string error: ""
-  property bool keptHere: false
-  property bool containsKept: false
-  property bool truncated: false
-  property string suggestedLocal: ""
-  property bool localEdited: false
-  property int sizeRequest: 0
-  property bool sizeLoading: false
-  property double sizeBytes: 0
-  property int sizeCount: -1
+  property string folderMode: "all"
+  property var selection: []
   property bool submitting: false
 
   signal done()
@@ -38,14 +31,16 @@ Item {
   readonly property color dim: Qt.darker(foreground, 1.6)
   readonly property var crumbs: path === "" ? [] : path.split("/")
   readonly property string folderName: crumbs.length > 0 ? crumbs[crumbs.length - 1] : driveLabel
-  readonly property bool canKeep: !keptHere && !containsKept && !loading && !submitting && localField.text.trim() !== ""
+  readonly property bool atRoot: path === ""
 
   implicitHeight: col.implicitHeight
 
   function open(remoteName, label) {
     remote = remoteName
     driveLabel = label || remoteName
-    localEdited = false
+    var d = service ? service.driveByName(remoteName) : null
+    folderMode = (d && d.folderMode) ? d.folderMode : "all"
+    selection = (d && d.folderSelection ? d.folderSelection.slice() : [])
     navigate("")
   }
 
@@ -54,8 +49,6 @@ Item {
     loading = true
     error = ""
     dirs = []
-    sizeCount = -1
-    sizeBytes = 0
     var requested = newPath
     service.request("browse", { remote: remote, path: newPath }, function(ok, data, err) {
       if (requested !== root.path) return
@@ -65,32 +58,39 @@ Item {
         return
       }
       root.dirs = data.dirs || []
-      root.keptHere = data.keptHere === true
-      root.containsKept = data.containsKept === true
-      root.truncated = data.truncated === true
-      root.suggestedLocal = String(data.suggestedLocal || "")
-      if (!root.localEdited) localField.text = Model.tildify(root.suggestedLocal, root.home)
-      root.measure()
     })
   }
 
-  function measure() {
-    if (keptHere || containsKept) return
-    var id = ++sizeRequest
-    sizeLoading = true
-    service.request("folder_size", { remote: remote, path: path, timeout: 30 }, function(ok, data) {
-      if (id !== root.sizeRequest) return
-      root.sizeLoading = false
-      if (ok) {
-        root.sizeBytes = Number(data.bytes || 0)
-        root.sizeCount = Number(data.count || 0)
+  function isSelected(p) {
+    return selection.indexOf(p) !== -1
+  }
+
+  function toggle(p) {
+    if (p === "") return
+    if (folderMode === "all") folderMode = "include"
+    var next = selection.slice()
+    var idx = next.indexOf(p)
+    if (idx >= 0) next.splice(idx, 1)
+    else next.push(p)
+    var cleaned = []
+    for (var i = 0; i < next.length; i++) {
+      var s = next[i]
+      var covered = false
+      for (var j = 0; j < cleaned.length; j++) {
+        if (s === cleaned[j] || s.indexOf(cleaned[j] + "/") === 0) { covered = true; break }
       }
-    })
+      if (!covered) {
+        cleaned = cleaned.filter(function(c) { return c !== s && c.indexOf(s + "/") !== 0 })
+        cleaned.push(s)
+      }
+    }
+    cleaned.sort()
+    selection = cleaned
   }
 
-  function keep() {
+  function apply() {
     submitting = true
-    service.addFolder(remote, path, localField.text.trim(), sizeCount >= 0 ? sizeBytes : 0, function(ok) {
+    service.setDriveFolders(remote, folderMode, selection, function(ok) {
       root.submitting = false
       if (ok) root.done()
     })
@@ -117,7 +117,7 @@ Item {
 
       Text {
         Layout.fillWidth: true
-        text: "Keep a folder on this device"
+        text: "Folders in " + root.driveLabel
         font.family: root.fontFamily
         font.pixelSize: Style.font.bodySmall
         font.bold: true
@@ -128,14 +128,70 @@ Item {
 
     Text {
       Layout.fillWidth: true
-      text: "Folders kept on this device open instantly and work offline. Changes sync both ways within seconds; conflicts never lose data."
+      textFormat: Text.PlainText
+      text: "Pick folders to include in or exclude from streaming and sync for this cloud."
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
       color: root.dim
       wrapMode: Text.WordWrap
     }
 
-    // Breadcrumb
+    RowLayout {
+      Layout.fillWidth: true
+      spacing: Style.space(6)
+
+      Button {
+        Layout.fillWidth: true
+        text: "All"
+        selected: root.folderMode === "all"
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        foreground: root.foreground
+        bordered: true
+        onClicked: root.folderMode = "all"
+      }
+
+      Button {
+        Layout.fillWidth: true
+        text: "Include only"
+        selected: root.folderMode === "include"
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        foreground: root.foreground
+        bordered: true
+        onClicked: root.folderMode = "include"
+      }
+
+      Button {
+        Layout.fillWidth: true
+        text: "Exclude"
+        selected: root.folderMode === "exclude"
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        foreground: root.foreground
+        bordered: true
+        onClicked: root.folderMode = "exclude"
+      }
+    }
+
+    Text {
+      Layout.fillWidth: true
+      textFormat: Text.PlainText
+      text: {
+        if (root.folderMode === "all") return "All folders are included."
+        if (root.selection.length === 0)
+          return root.folderMode === "include"
+                 ? "No folders selected yet — all folders are included."
+                 : "No folders excluded yet — all folders are included."
+        if (root.folderMode === "include") return "Included: " + root.selection.join(", ")
+        return "Excluded: " + root.selection.join(", ")
+      }
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+      color: root.folderMode === "all" ? root.dim : Commons.Color.accent
+      wrapMode: Text.WordWrap
+    }
+
     Flow {
       Layout.fillWidth: true
       spacing: Style.space(2)
@@ -145,7 +201,7 @@ Item {
         iconText: "󰋊"
         fontFamily: root.fontFamily
         fontSize: Style.font.caption
-        foreground: root.path === "" ? Commons.Color.accent : root.foreground
+        foreground: root.atRoot ? Commons.Color.accent : root.foreground
         bordered: false
         onClicked: root.navigate("")
       }
@@ -177,7 +233,18 @@ Item {
       }
     }
 
-    // Folder list
+    Button {
+      visible: !root.atRoot
+      Layout.fillWidth: true
+      iconText: root.isSelected(root.path) ? "󰄬" : "󰄱"
+      text: (root.isSelected(root.path) ? "Selected: " : "Select ") + root.folderName
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      foreground: root.foreground
+      bordered: true
+      onClicked: root.toggle(root.path)
+    }
+
     BorderSurface {
       Layout.fillWidth: true
       implicitHeight: Math.min(Style.space(220), Math.max(Style.space(60), listCol.implicitHeight + Style.space(8)))
@@ -218,11 +285,11 @@ Item {
             CursorSurface {
               required property var modelData
               width: listCol.width
-              implicitHeight: Style.space(28)
-              hasCursor: dirMouse.containsMouse
+              implicitHeight: Style.space(30)
+              hasCursor: rowMouse.containsMouse
 
               MouseArea {
-                id: dirMouse
+                id: rowMouse
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
@@ -232,16 +299,22 @@ Item {
               RowLayout {
                 anchors {
                   fill: parent
-                  leftMargin: Style.space(6)
+                  leftMargin: Style.space(4)
                   rightMargin: Style.space(6)
                 }
-                spacing: Style.space(8)
+                spacing: Style.space(6)
 
-                Text {
-                  text: modelData.kept ? "󰋊" : "󰉋"
-                  color: modelData.kept ? Commons.Color.accent : Qt.darker(root.foreground, 1.2)
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
+                Button {
+                  iconText: root.isSelected(modelData.path) ? "󰄬" : "󰄱"
+                  text: ""
+                  tooltipText: root.folderMode === "exclude" ? "Exclude this folder" : "Include this folder"
+                  horizontalPadding: Style.space(4)
+                  verticalPadding: Style.space(2)
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  foreground: root.isSelected(modelData.path) ? Commons.Color.accent : root.foreground
+                  bordered: false
+                  onClicked: root.toggle(modelData.path)
                 }
 
                 Text {
@@ -255,135 +328,42 @@ Item {
                 }
 
                 Text {
-                  visible: modelData.kept || modelData.containsKept
-                  text: modelData.kept ? "on this device" : "has a local folder"
-                  color: Commons.Color.accent
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption - Style.space(1)
-                }
-
-                Text {
                   text: "󰅂"
-                  color: dirMouse.containsMouse ? Commons.Color.accent : root.dim
+                  color: rowMouse.containsMouse ? Commons.Color.accent : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
                 }
               }
             }
           }
-
-          Text {
-            visible: root.truncated
-            width: parent.width
-            padding: Style.space(6)
-            text: "Showing the first 2000 folders"
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption - Style.space(1)
-          }
         }
       }
     }
 
-    // Choose this folder
-    BorderSurface {
+    RowLayout {
       Layout.fillWidth: true
-      implicitHeight: keepCol.implicitHeight + Style.space(16)
-      radius: Style.cornerRadius
-      color: Qt.alpha(Commons.Color.accent, 0.06)
-      borderSpec: Border.controlSpec("focus", root.foreground, Commons.Color.accent)
+      spacing: Style.space(8)
 
-      ColumnLayout {
-        id: keepCol
-        anchors {
-          fill: parent
-          margins: Style.space(8)
-        }
-        spacing: Style.space(6)
+      Button {
+        text: "Cancel"
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        foreground: root.foreground
+        bordered: false
+        onClicked: root.cancelled()
+      }
 
-        Text {
-          Layout.fillWidth: true
-          textFormat: Text.PlainText
-          text: root.path === "" ? "Keep all of " + root.driveLabel + " on this device"
-                                 : "Keep “" + root.folderName + "” on this device"
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.bodySmall
-          font.bold: true
-          color: root.foreground
-          elide: Text.ElideRight
-        }
+      Item { Layout.fillWidth: true }
 
-        Text {
-          Layout.fillWidth: true
-          textFormat: Text.PlainText
-          visible: text !== ""
-          text: {
-            if (root.keptHere) return "This folder is already kept on this device (or is inside one that is)."
-            if (root.containsKept) return "A folder inside this one is already kept locally; pick that one or a folder elsewhere."
-            if (root.sizeLoading) return "Measuring size…"
-            if (root.sizeCount >= 0) return Model.formatBytes(root.sizeBytes) + " in " + root.sizeCount + (root.sizeCount === 1 ? " file" : " files") + " will be downloaded"
-            return ""
-          }
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          color: root.keptHere || root.containsKept ? Commons.Color.urgent : root.dim
-          wrapMode: Text.WordWrap
-        }
-
-        Text {
-          text: "Local folder"
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption - Style.space(1)
-          color: Qt.darker(root.foreground, 1.4)
-        }
-
-        TextField {
-          id: localField
-          Layout.fillWidth: true
-          placeholderText: Model.tildify(root.suggestedLocal, root.home)
-          onTextEdited: root.localEdited = true
-          onAccepted: if (root.canKeep) root.keep()
-        }
-
-        Text {
-          Layout.fillWidth: true
-          text: "If this folder already has files, both sides are merged (the newer copy of each file wins). Local files a sync replaces are kept for "
-                + (root.service && root.service.appSettings.backup_days ? root.service.appSettings.backup_days : 30) + " days."
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption - Style.space(2)
-          color: root.dim
-          wrapMode: Text.WordWrap
-        }
-
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(8)
-
-          Button {
-            iconText: "󰋊"
-            text: root.submitting ? "Setting up…" : "Keep on this device"
-            fontFamily: root.fontFamily
-            fontSize: Style.font.caption
-            foreground: root.foreground
-            bordered: true
-            enabled: root.canKeep
-            opacity: enabled ? 1 : 0.45
-            onClicked: root.keep()
-          }
-
-          Item { Layout.fillWidth: true }
-
-          Button {
-            visible: root.path !== ""
-            iconText: "󰁝"
-            text: "Up"
-            fontFamily: root.fontFamily
-            fontSize: Style.font.caption
-            foreground: root.foreground
-            bordered: false
-            onClicked: root.navigate(root.crumbs.slice(0, root.crumbs.length - 1).join("/"))
-          }
-        }
+      Button {
+        text: root.submitting ? "Saving…" : "Save"
+        iconText: "󰄬"
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        foreground: root.foreground
+        bordered: true
+        enabled: !root.submitting
+        onClicked: root.apply()
       }
     }
   }

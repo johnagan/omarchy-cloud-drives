@@ -241,7 +241,7 @@ CursorSurface {
 
         PanelActionButton {
           iconText: "󰆴"
-          tooltipText: "Stop keeping this folder on this device"
+          tooltipText: "Stop syncing this folder"
           fontSize: Style.font.body
           foreground: root.confirmingRemove ? Commons.Color.urgent : root.dim
           hoverColor: Commons.Color.urgent
