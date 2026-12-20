@@ -277,19 +277,41 @@ impl Daemon {
         Ok(json!({}))
     }
 
-    fn register_new_remote(&self, name: &str, stream: bool, mount_path: &str) {
+    fn register_new_remote(&self, name: &str, mode: &str, enabled: bool, mount_path: &str) {
         let mut st = self.state.lock().unwrap();
-        let default_mp = Self::mount_root_of(&st).join(name);
+        let default_mp = Self::cloud_root_of(&st).join(name);
         let mp = if !mount_path.is_empty() && paths::expand(mount_path) != default_mp {
             Some(mount_path.to_string())
         } else {
             None
         };
+        let sync_mode = mode == "sync";
+        let mut folders = Vec::new();
+        if sync_mode {
+            let local = mp
+                .clone()
+                .unwrap_or_else(|| default_mp.to_string_lossy().into_owned());
+            folders.push(crate::config::FolderSpec {
+                id: config::new_id(),
+                path: String::new(),
+                local,
+                paused: false,
+                label: None,
+                excludes: None,
+            });
+        }
         st.cfg.remotes.insert(
             name.to_string(),
             crate::config::RemoteConfig {
-                stream,
+                mode: Some(if sync_mode {
+                    "sync".to_string()
+                } else {
+                    "stream".to_string()
+                }),
+                enabled: Some(enabled),
+                stream: None,
                 mount_path: mp,
+                folders,
                 ..Default::default()
             },
         );
@@ -394,18 +416,28 @@ impl Daemon {
                 )));
             }
 
-            let stream = args.get("stream").and_then(Value::as_bool).unwrap_or(true);
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("stream");
+            let enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .or_else(|| args.get("stream").and_then(Value::as_bool))
+                .unwrap_or(true);
             let mount_path = args
                 .get("mount_path")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            self.register_new_remote(&name, stream, mount_path);
+            self.register_new_remote(&name, mode, enabled, mount_path);
             self.load_remotes().await;
 
             let d = Arc::clone(self);
             let n_c = name.clone();
+            let sync = mode == "sync";
             tokio::spawn(async move {
-                d.reconcile_drive(&n_c, true, false).await;
+                if sync {
+                    d.wake_scheduler();
+                } else {
+                    d.reconcile_drive(&n_c, true, false).await;
+                }
             });
             Ok(json!({ "remote": name, "message": format!("Connected {name}") }))
         }
@@ -474,12 +506,12 @@ impl Daemon {
                 }
                 let raw_url = opts.get("url").cloned().unwrap_or_default();
                 let url = if raw_url.is_empty() {
-                    "https://webdav.fastmail.com/".to_string()
+                    "https://myfiles.fastmail.com/".to_string()
                 } else if raw_url.starts_with("https://") || raw_url.starts_with("http://") {
                     raw_url
                 } else {
                     let sub = raw_url.trim_start_matches('/');
-                    format!("https://webdav.fastmail.com/{sub}")
+                    format!("https://myfiles.fastmail.com/{sub}")
                 };
                 params.insert("url".into(), url);
                 params.insert("vendor".into(), "fastmail".into());
@@ -610,18 +642,28 @@ impl Daemon {
                 )));
             }
 
-            let stream = args.get("stream").and_then(Value::as_bool).unwrap_or(true);
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("stream");
+            let enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .or_else(|| args.get("stream").and_then(Value::as_bool))
+                .unwrap_or(true);
             let mount_path = args
                 .get("mount_path")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            self.register_new_remote(&name, stream, mount_path);
+            self.register_new_remote(&name, mode, enabled, mount_path);
             self.load_remotes().await;
 
             let d = Arc::clone(self);
             let n_c = name.clone();
+            let sync = mode == "sync";
             tokio::spawn(async move {
-                d.reconcile_drive(&n_c, true, false).await;
+                if sync {
+                    d.wake_scheduler();
+                } else {
+                    d.reconcile_drive(&n_c, true, false).await;
+                }
             });
             Ok(json!({ "remote": name, "message": format!("Connected {name}") }))
         }

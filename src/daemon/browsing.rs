@@ -17,7 +17,7 @@ use tokio::process::Command;
 
 impl Daemon {
     pub async fn cmd_browse(&self, args: &Value) -> Result<Value, UserError> {
-        let (name, mount_state, mount_point, local_root, kept) = {
+        let (name, mount_state, mount_point, cloud_root, kept) = {
             let st = self.state.lock().unwrap();
             Self::need_engine_locked(&st)?;
             let name = Self::drive_name_from_args(&st, args)?;
@@ -32,7 +32,7 @@ impl Daemon {
                 name,
                 d.mount_state.clone(),
                 d.mount_point.clone(),
-                Self::local_root_of(&st),
+                Self::cloud_root_of(&st),
                 kept,
             )
         };
@@ -112,9 +112,9 @@ impl Daemon {
             .keys()
             .any(|kp| kp.starts_with(&format!("{path}/")) || (path.is_empty() && !kp.is_empty()));
         let suggested = if path.is_empty() {
-            local_root.join(&name)
+            cloud_root.join(&name)
         } else {
-            local_root.join(&name).join(&path)
+            cloud_root.join(&name).join(&path)
         };
 
         Ok(json!({
@@ -170,15 +170,19 @@ impl Daemon {
                 "Pick a dedicated folder for this, not your whole home or a system folder",
             ));
         }
-        let mr = Self::mount_root_of(st);
-        if paths::overlaps(local, &mr) {
-            return Err(UserError::new(format!(
-                "The local copy can't be inside the streaming folder {}",
-                mr.display()
-            )));
+        let cloud_root = Self::cloud_root_of(st);
+        if local == cloud_root.as_path() {
+            return Err(UserError::new(
+                "Pick a dedicated folder for this, not the Cloud folder itself",
+            ));
         }
         for name in st.drives.keys() {
-            if paths::overlaps(local, &Self::desired_mount_point_of(st, name)) {
+            let stream_mode = st
+                .cfg
+                .remotes
+                .get(name)
+                .is_some_and(|rc| rc.is_stream());
+            if stream_mode && paths::overlaps(local, &Self::desired_mount_point_of(st, name)) {
                 return Err(UserError::new(format!(
                     "The local copy can't overlap where {name} is mounted"
                 )));
@@ -228,15 +232,36 @@ impl Daemon {
             .to_string();
         let size = args.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
 
-        let (name, local, fid, work_offline) = {
-            let mut st = self.state.lock().unwrap();
+        // Adding a synced folder requires the drive to be in Sync mode; if it was streaming,
+        // unmount it first so the local folder isn't created inside the FUSE mount.
+        let (name, was_stream_mounted, lock) = {
+            let st = self.state.lock().unwrap();
             let name = Self::drive_name_from_args(&st, args)?;
+            if !st.remotes.contains_key(&name) {
+                return Err(UserError::new(format!("No drive named '{name}'")));
+            }
+            let d = &st.drives[&name];
+            let was_stream = st
+                .cfg
+                .remotes
+                .get(&name)
+                .is_some_and(|rc| rc.is_stream());
+            let mounted_now = was_stream && d.mount_state == "mounted";
+            (name, mounted_now, Arc::clone(&d.lock))
+        };
+        if was_stream_mounted {
+            let _guard = lock.lock().await;
+            self.unmount_drive(&name, false).await?;
+        }
+
+        let (local, fid, work_offline) = {
+            let mut st = self.state.lock().unwrap();
             let local = if !raw_local.is_empty() {
                 paths::expand(&raw_local)
             } else if rpath.is_empty() {
-                Self::local_root_of(&st).join(&name)
+                Self::cloud_root_of(&st).join(&name)
             } else {
-                Self::local_root_of(&st).join(&name).join(&rpath)
+                Self::cloud_root_of(&st).join(&name).join(&rpath)
             };
             Self::validate_local_locked(&st, &local, &name, &rpath, "")?;
 
@@ -269,9 +294,12 @@ impl Daemon {
             }
 
             let fid = config::new_id();
-            Self::remote_cfg_mut(&mut st, &name)
-                .folders
-                .push(crate::config::FolderSpec {
+            {
+                let rc = Self::remote_cfg_mut(&mut st, &name);
+                rc.mode = Some("sync".to_string());
+                rc.enabled = Some(true);
+                rc.stream = None;
+                rc.folders.push(crate::config::FolderSpec {
                     id: fid.clone(),
                     path: rpath.clone(),
                     local: local.to_string_lossy().into_owned(),
@@ -279,9 +307,10 @@ impl Daemon {
                     label: None,
                     excludes: None,
                 });
+            }
             Self::save_cfg_locked(&st);
             st.st.folders.remove(&fid);
-            (name, local, fid, st.cfg.work_offline)
+            (local, fid, st.cfg.work_offline)
         };
 
         self.rebuild_folders();

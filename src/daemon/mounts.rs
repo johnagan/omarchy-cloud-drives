@@ -12,7 +12,10 @@ use tokio::process::Command;
 
 impl Daemon {
     pub fn wants_mount_of(st: &DaemonState, name: &str) -> bool {
-        st.cfg.remotes.get(name).is_some_and(|rc| rc.stream)
+        st.cfg
+            .remotes
+            .get(name)
+            .is_some_and(|rc| rc.is_stream() && rc.is_enabled())
             && st.remotes.contains_key(name)
             && !st.cfg.work_offline
     }

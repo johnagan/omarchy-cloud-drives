@@ -2,8 +2,9 @@
 
 An Omarchy bar widget and Rust background service, built on [rclone](https://rclone.org), for streaming and two-way syncing your cloud drives:
 
-- **Stream** whole drives without using disk space. Every drive shows up as a folder in `~/Cloud/Stream`, and files download on demand.
-- **Keep chosen folders on this device.** Real local folders in `~/Cloud/Sync`, synced both ways via `rclone bisync` with instant Linux `inotify` triggers, conflict preservation, and 30-day local backups.
+- **One folder per cloud in `~/Cloud`.** Every connected drive gets its own folder (e.g. `~/Cloud/GoogleDrive`, `~/Cloud/Fastmail`) and each connection is set to either **Stream** or **Sync** mode in its connection settings.
+  - **Stream:** mounted on demand via FUSE — files download when opened and live in the VFS cache, using almost no disk space.
+  - **Sync:** kept as a real local folder on this device, synced both ways via `rclone bisync` with instant Linux `inotify` triggers, conflict preservation, and 30-day local backups. You can also keep only chosen subfolders if you prefer.
 - **First-class providers:** Google Drive (with guided own OAuth client setup), **Fastmail Files (WebDAV)**, Microsoft OneDrive, Dropbox, Nextcloud / ownCloud, WebDAV, Box, pCloud, S3-compatible storage (AWS, MinIO, Cloudflare R2), Proton Drive, and any remote already configured in `rclone`.
 
 ## Architecture
@@ -31,16 +32,17 @@ cloud-drives service install
 
 Fastmail Files is built in as a first-class provider:
 
-- In the widget: click **Add drive → Fastmail**, enter your Fastmail email and an app password with **Files (WebDAV)** access (button opens Fastmail's App Passwords page), and connect.
+- In the widget: click **Add drive → Fastmail**, enter your Fastmail email and an app password with **Files (WebDAV)** access (button opens Fastmail's App Passwords page), choose **Stream** or **Sync**, and connect.
 - From the CLI:
 
 ```bash
-cloud-drives add-credentials Fastmail fastmail <<'EOF'
+cloud-drives add-credentials Fastmail fastmail --mode stream <<'EOF'
 {"user": "you@fastmail.com", "pass": "<app-password>"}
 EOF
+# or --mode sync to keep a local copy in ~/Cloud/Fastmail
 ```
 
-This configures `rclone` with `type = webdav`, `vendor = fastmail`, and `url = https://webdav.fastmail.com/` (supporting modification times and SHA1/MD5 hashes).
+This configures `rclone` with `type = webdav`, `vendor = fastmail`, and `url = https://myfiles.fastmail.com/` (supporting modification times and SHA1/MD5 hashes).
 
 ## Google Drive (Own OAuth Client)
 
@@ -50,9 +52,10 @@ rclone's shared Google OAuth client is throttled and retiring. Cloud Drives incl
 
 ```bash
 cloud-drives status [--json]
+cloud-drives mode Drive stream|sync
 cloud-drives stream Drive on|off [--force]
 cloud-drives stream-all on|off
-cloud-drives keep Drive:Documents/Notes [~/Notes]
+cloud-drives keep Drive:Documents/Notes [~/Cloud/Drive/Notes]
 cloud-drives unkeep Drive:Documents/Notes [--delete-local]
 cloud-drives sync [FOLDER]
 cloud-drives pause|resume FOLDER...
@@ -67,7 +70,7 @@ cloud-drives add-credentials Fastmail fastmail < creds.json
 cloud-drives set-client-id Drive
 cloud-drives client-guide drive|dropbox|onedrive|box|pcloud
 cloud-drives reconnect Drive
-cloud-drives label Drive "Google Drive" ; cloud-drives set-path Drive ~/GDrive
+cloud-drives label Drive "Google Drive" ; cloud-drives set-path Drive ~/Cloud/Drive
 cloud-drives config [KEY [VALUE]]
 cloud-drives log [-n 200] [--daemon]
 cloud-drives open [Drive]

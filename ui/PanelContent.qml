@@ -318,7 +318,7 @@ Item {
             foreground: root.foreground
             fontFamily: root.fontFamily
             home: root.service.home
-            mountRoot: root.service.mountRoot
+            cloudRoot: root.service.cloudRoot
             animate: root.animate
             foldersOpen: root.openFolderLists[drive.name] === true
             onFoldersToggled: {

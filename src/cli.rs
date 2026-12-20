@@ -99,16 +99,33 @@ fn print_status(state: &Value) {
 
     for d in drives {
         let ms = d["mountState"].as_str().unwrap_or("");
-        let mark = match ms {
-            "mounted" => c(GREEN, "● streaming"),
-            "off" => c(DIM, "○ not streaming"),
-            "offline" => c(DIM, "○ offline"),
-            "mounting" => c(YELLOW, "◌ mounting"),
-            "unmounting" => c(YELLOW, "◌ unmounting"),
-            "waiting" => c(YELLOW, "◌ waiting"),
-            "error" => c(RED, "✗ error"),
-            "foreign" => c(RED, "✗ in use"),
-            other => text(other),
+        let mode = d["mode"].as_str().unwrap_or("stream");
+        let enabled = d["enabled"].as_bool().unwrap_or(false);
+        let sync_folders = d["folders"].as_array();
+        let mark = if mode == "sync" {
+            if !enabled {
+                c(DIM, "○ sync off")
+            } else if sync_folders.is_some_and(|fs| {
+                fs.iter().any(|f| f["state"] == "attention" || f["state"] == "error")
+            }) {
+                c(RED, "✗ needs attention")
+            } else if sync_folders.is_some_and(|fs| fs.iter().any(|f| f["state"] == "syncing")) {
+                c(YELLOW, "◌ syncing")
+            } else {
+                c(GREEN, "● synced")
+            }
+        } else {
+            match ms {
+                "mounted" => c(GREEN, "● streaming"),
+                "off" => c(DIM, "○ not streaming"),
+                "offline" => c(DIM, "○ offline"),
+                "mounting" => c(YELLOW, "◌ mounting"),
+                "unmounting" => c(YELLOW, "◌ unmounting"),
+                "waiting" => c(YELLOW, "◌ waiting"),
+                "error" => c(RED, "✗ error"),
+                "foreign" => c(RED, "✗ in use"),
+                other => text(other),
+            }
         };
         let quota = if d["quotaKnown"].as_bool() == Some(true) {
             format!(
@@ -490,6 +507,12 @@ enum Cmd {
     Watch,
     /// Authenticated JSON connection for the bar widget
     Bridge,
+    /// Connection mode for a drive: stream (on demand) or sync (keep local copy)
+    Mode {
+        remote: String,
+        #[arg(value_parser = ["stream", "sync"])]
+        mode: String,
+    },
     /// Stream (mount) a drive, or stop streaming it
     Stream {
         remote: String,
@@ -570,6 +593,8 @@ enum Cmd {
         client_secret_stdin: bool,
         #[arg(long, default_value = "")]
         mount_path: String,
+        #[arg(long, default_value = "stream", value_parser = ["stream", "sync"])]
+        mode: String,
         #[arg(long)]
         no_stream: bool,
     },
@@ -585,6 +610,8 @@ enum Cmd {
         provider: String,
         #[arg(long, default_value = "")]
         mount_path: String,
+        #[arg(long, default_value = "stream", value_parser = ["stream", "sync"])]
+        mode: String,
         #[arg(long)]
         no_stream: bool,
     },
@@ -702,6 +729,14 @@ pub fn run() {
                     println!("{}", serde_json::to_string(&msg["data"]).unwrap());
                 }
             }
+        }
+        Cmd::Mode { remote, mode } => {
+            run_cmd(
+                "set_drive",
+                json!({ "remote": remote, "mode": mode, "enabled": true }),
+                60,
+                false,
+            );
         }
         Cmd::Stream {
             remote,
@@ -846,6 +881,7 @@ pub fn run() {
             client_id,
             client_secret_stdin,
             mount_path,
+            mode,
             no_stream,
         } => {
             let guide = providers::client_guide(&provider);
@@ -881,6 +917,8 @@ pub fn run() {
                     "client_id": cid,
                     "client_secret": csec,
                     "mount_path": mount_path,
+                    "mode": mode,
+                    "enabled": !no_stream,
                     "stream": !no_stream,
                 }),
                 400,
@@ -891,6 +929,7 @@ pub fn run() {
             name,
             provider,
             mount_path,
+            mode,
             no_stream,
         } => {
             if io::stdin().is_terminal() {
@@ -921,6 +960,8 @@ pub fn run() {
                     "provider": provider,
                     "options": options,
                     "mount_path": mount_path,
+                    "mode": mode,
+                    "enabled": !no_stream,
                     "stream": !no_stream,
                 }),
                 600,
@@ -1080,7 +1121,7 @@ pub fn run() {
                 .or_else(|| state["mountRoot"].as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| {
-                    paths::expand(&config::Config::default().mount_root)
+                    paths::expand(&config::Config::default().cloud_root)
                         .to_string_lossy()
                         .into_owned()
                 });

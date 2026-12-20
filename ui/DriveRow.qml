@@ -16,7 +16,7 @@ Item {
   property color foreground: Commons.Color.foreground
   property string fontFamily: Style.font.family
   property string home: ""
-  property string mountRoot: ""
+  property string cloudRoot: ""
   property bool editing: false
   property bool confirmingRemove: false
   // Whether the local folders are listed; the panel keeps it, so it outlives this card
@@ -36,6 +36,7 @@ Item {
   readonly property real badgeSize: Style.space(30)
   readonly property real indent: badgeSize + Style.space(10)
   readonly property bool mounted: drive.mountState === "mounted"
+  readonly property bool syncMode: drive.mode === "sync"
   readonly property bool transitioning: drive.mountState === "mounting" || drive.mountState === "unmounting"
   readonly property bool failed: drive.mountState === "error" || drive.mountState === "foreign"
   readonly property bool offline: service.workOffline === true
@@ -53,8 +54,16 @@ Item {
   // only spelled out when it isn't, or when there is nothing else to say.
   readonly property string subtitle: {
     var parts = []
-    if (!mounted || (!quotaKnown && !(drive.uploads > 0)))
+    if (root.syncMode) {
+      if (drive.enabled !== true) parts.push("sync off")
+      else if (folders.length === 0) parts.push("sync not set up")
+      else if (folders.some(function(f) { return f.state === "attention" })) parts.push("needs attention")
+      else if (folders.some(function(f) { return f.state === "error" })) parts.push("sync error")
+      else if (folders.some(function(f) { return f.state === "syncing" })) parts.push("syncing…")
+      else parts.push("synced")
+    } else if (!mounted || (!quotaKnown && !(drive.uploads > 0))) {
       parts.push((failed ? "󰀦 " : "") + Model.mountStateText(drive))
+    }
     if (quotaKnown) parts.push(Model.formatBytes(drive.quotaUsed) + " of " + Model.formatBytes(drive.quotaTotal))
     if (drive.uploads > 0) parts.push("󰕒 " + drive.uploads + " uploading")
     return parts.join("  ·  ")
@@ -74,7 +83,7 @@ Item {
   function applyEdits() {
     var label = labelInput.text.trim()
     var path = pathInput.text.trim()
-    var defaultPath = root.mountRoot + "/" + drive.name
+    var defaultPath = root.cloudRoot + "/" + drive.name
     root.service.setDrive(drive.name,
                           label !== String(drive.label) ? label : null,
                           path !== String(drive.mountPath) ? (path === defaultPath ? "" : path) : null)
@@ -174,8 +183,8 @@ Item {
         tooltipText: "Open " + Model.tildify(root.drive.mountPath, root.home)
         foreground: root.dim
         hoverColor: Commons.Color.accent
-        enabled: root.mounted
-        opacity: root.mounted ? 1 : 0
+        enabled: root.mounted || root.syncMode
+        opacity: root.mounted || root.syncMode ? 1 : 0
         onClicked: root.service.openPath(root.drive.mountPath)
       }
 
@@ -194,17 +203,19 @@ Item {
       ToggleSwitch {
         id: streamSwitch
         // The switch says what is true now; "offline" under the name says this one comes back
-        checked: root.drive.stream === true && !root.offline
+        checked: root.drive.enabled === true && !root.offline
         busy: root.transitioning || root.offline
         opacity: root.offline ? 0.5 : 1
         foreground: root.foreground
-        onToggled: root.service.setStream(root.drive.name, !(root.drive.stream === true), false)
+        onToggled: root.service.setDriveEnabled(root.drive.name, !(root.drive.enabled === true))
 
         PanelToolTip {
           visible: streamSwitch.containsMouse
           text: root.offline
                 ? "Working offline; turn on Cloud Drives to connect"
-                : root.drive.stream ? "Stop streaming (unmount)" : "Stream this drive (mount)"
+                : (root.syncMode
+                   ? (root.drive.enabled ? "Stop syncing this drive" : "Sync this drive to this device")
+                   : (root.drive.enabled ? "Stop streaming (unmount)" : "Stream this drive (mount)"))
           fontFamily: root.fontFamily
         }
       }
@@ -228,6 +239,55 @@ Item {
         spacing: Style.space(6)
 
         Text {
+          text: "Connection mode"
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          color: Qt.darker(root.foreground, 1.4)
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: Style.space(6)
+
+          Button {
+            Layout.fillWidth: true
+            text: "Stream"
+            iconText: "󰅟"
+            selected: root.drive.mode !== "sync"
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            foreground: root.foreground
+            bordered: true
+            onClicked: root.service.setDriveMode(root.drive.name, "stream")
+          }
+
+          Button {
+            Layout.fillWidth: true
+            text: "Sync"
+            iconText: "󰚰"
+            selected: root.drive.mode === "sync"
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            foreground: root.foreground
+            bordered: true
+            onClicked: root.service.setDriveMode(root.drive.name, "sync")
+          }
+        }
+
+        Text {
+          Layout.fillWidth: true
+          textFormat: Text.PlainText
+          text: root.syncMode
+                ? "Keeps a local copy in " + root.cloudRoot + "/" + root.drive.name + " and syncs both ways."
+                : "Streams on demand from " + root.cloudRoot + "/" + root.drive.name + " without using disk space."
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption - Style.space(1)
+          color: root.dim
+          wrapMode: Text.WordWrap
+        }
+
+        Text {
+          Layout.topMargin: Style.space(4)
           text: "Display name"
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -243,7 +303,7 @@ Item {
 
         Text {
           Layout.topMargin: Style.space(4)
-          text: "Mount location"
+          text: "Folder location"
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
           color: Qt.darker(root.foreground, 1.4)
@@ -252,7 +312,7 @@ Item {
         TextField {
           id: pathInput
           Layout.fillWidth: true
-          placeholderText: root.mountRoot + "/" + (root.drive.name || "")
+          placeholderText: root.cloudRoot + "/" + (root.drive.name || "")
           onAccepted: if (root.hasEdits) root.applyEdits()
         }
 

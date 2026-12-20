@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -304,26 +304,8 @@ impl Daemon {
         }
     }
 
-    pub fn mount_root_of(st: &DaemonState) -> PathBuf {
-        paths::expand(&st.cfg.mount_root)
-    }
-
-    pub fn local_root_of(st: &DaemonState) -> PathBuf {
-        paths::expand(&st.cfg.local_root)
-    }
-
     pub fn cloud_root_of(st: &DaemonState) -> PathBuf {
-        let mr = Self::mount_root_of(st);
-        let lr = Self::local_root_of(st);
-        let home = paths::expand("~");
-        if let (Some(mp), Some(lp)) = (mr.parent(), lr.parent())
-            && mp == lp
-            && mp != home
-            && mp != Path::new("/")
-        {
-            return mp.to_path_buf();
-        }
-        mr
+        paths::expand(&st.cfg.cloud_root)
     }
 
     pub fn desired_mount_point_of(st: &DaemonState, name: &str) -> PathBuf {
@@ -333,7 +315,7 @@ impl Daemon {
         {
             return paths::expand(mp);
         }
-        Self::mount_root_of(st).join(name)
+        Self::cloud_root_of(st).join(name)
     }
 
     pub fn remote_cfg_mut<'a>(st: &'a mut DaemonState, name: &str) -> &'a mut RemoteConfig {
@@ -364,7 +346,7 @@ impl Daemon {
 
         {
             let d = Arc::clone(&self);
-            tokio::spawn(async move { d.ensure_local_root().await });
+            tokio::spawn(async move { d.ensure_cloud_root().await });
         }
 
         {
@@ -494,18 +476,31 @@ impl Daemon {
         0
     }
 
-    pub async fn ensure_local_root(&self) {
-        let lr = {
+    pub async fn ensure_cloud_root(&self) {
+        let (cr, drive_names) = {
             let st = self.state.lock().unwrap();
-            Self::local_root_of(&st)
+            (
+                Self::cloud_root_of(&st),
+                st.cfg.remotes.keys().cloned().collect::<Vec<_>>(),
+            )
         };
-        let lr_clone = lr.clone();
+        let cr_clone = cr.clone();
+        let names = drive_names.clone();
         if let Err(e) = self
-            .fs(move || fs::create_dir_all(&lr_clone), 5.0)
+            .fs(
+                move || {
+                    let _ = fs::create_dir_all(&cr_clone);
+                    for legacy in ["Stream", "Sync"] {
+                        if !names.iter().any(|n| n == legacy) {
+                            let _ = fs::remove_dir(cr_clone.join(legacy));
+                        }
+                    }
+                },
+                5.0,
+            )
             .await
-            .and_then(|r| r.map_err(|e| e.to_string()))
         {
-            log_warn!("could not create {}: {e}", lr.display());
+            log_warn!("could not prepare {}: {e}", cr.display());
         }
     }
 

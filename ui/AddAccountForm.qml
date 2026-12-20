@@ -18,6 +18,7 @@ Item {
   property var selectedProvider: null
   property string remoteName: ""
   property string mountPath: ""
+  property string connectionMode: "stream"
   property bool streamNow: true
   property bool showPassword: false
   property bool showOwnClient: false
@@ -39,6 +40,7 @@ Item {
     selectedProvider = null
     submitted = false
     showOwnClient = false
+    connectionMode = "stream"
     fmPass.text = ""
     if (backend) backend.dismissAuth()
   }
@@ -51,6 +53,7 @@ Item {
     // rclone's built-in clients are shared by every rclone user (and Google's is retiring):
     // every provider that can use an own client starts with the guided setup
     showOwnClient = p.customClient === true
+    connectionMode = "stream"
     if (p.customClient) ownGuide.load(p.id, "")
     var base = p.defaultName
     var name = base
@@ -59,7 +62,7 @@ Item {
     if (backend) for (var i = 0; i < backend.drives.length; i++) taken[backend.drives[i].name] = true
     while (taken[name]) name = base + "_" + (n++)
     remoteName = name
-    mountPath = (backend ? backend.mountRoot : "~/Cloud/Stream") + "/" + name
+    mountPath = (backend ? backend.cloudRoot : "~/Cloud") + "/" + name
     if (backend) backend.dismissAuth()
   }
 
@@ -68,12 +71,12 @@ Item {
     var own = showOwnClient && selectedProvider.customClient === true
     backend.addOAuth(remoteName.trim(), selectedProvider.id,
                      own ? ownGuide.clientId : "", own ? ownGuide.clientSecret : "",
-                     mountPath.trim(), streamNow)
+                     mountPath.trim(), streamNow, connectionMode)
   }
 
   function submitCredentials(options) {
     submitted = true
-    backend.addCredentials(remoteName.trim(), selectedProvider.id, options, mountPath.trim(), streamNow)
+    backend.addCredentials(remoteName.trim(), selectedProvider.id, options, mountPath.trim(), streamNow, connectionMode)
   }
 
   Connections {
@@ -306,17 +309,59 @@ Item {
               if (cleaned !== text) text = cleaned
               root.remoteName = cleaned
               if (!mountField.activeFocus) {
-                root.mountPath = (root.backend ? root.backend.mountRoot : "~/Cloud/Stream") + "/" + cleaned
+                root.mountPath = (root.backend ? root.backend.cloudRoot : "~/Cloud") + "/" + cleaned
               }
             }
           }
 
-          FieldLabel { text: "Stream into" }
+          FieldLabel { text: "Location in Cloud" }
           TextField {
             id: mountField
             Layout.fillWidth: true
             text: root.mountPath
             onTextEdited: root.mountPath = text
+          }
+
+          FieldLabel { text: "Connection mode" }
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.space(6)
+
+            Button {
+              Layout.fillWidth: true
+              text: "Stream"
+              iconText: "󰅟"
+              selected: root.connectionMode === "stream"
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              foreground: root.foreground
+              bordered: true
+              onClicked: root.connectionMode = "stream"
+            }
+
+            Button {
+              Layout.fillWidth: true
+              text: "Sync"
+              iconText: "󰚰"
+              selected: root.connectionMode === "sync"
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              foreground: root.foreground
+              bordered: true
+              onClicked: root.connectionMode = "sync"
+            }
+          }
+
+          Text {
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: root.connectionMode === "sync"
+                  ? "Keeps a local copy in this folder and syncs both ways."
+                  : "Streams on demand: files download when you open them, and only those are cached."
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption - Style.space(2)
+            color: root.dim
+            wrapMode: Text.WordWrap
           }
 
           RowLayout {
@@ -325,7 +370,7 @@ Item {
 
             Text {
               Layout.fillWidth: true
-              text: "Stream it right away"
+              text: "Enable right away"
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               color: root.foreground
@@ -517,7 +562,7 @@ Item {
             Text {
               Layout.fillWidth: true
               textFormat: Text.PlainText
-              text: "Connects to Fastmail Files over WebDAV (https://webdav.fastmail.com/). Create an app password with Files (WebDAV) access."
+              text: "Connects to Fastmail Files over WebDAV (https://myfiles.fastmail.com/). Create an app password with Files (WebDAV) access."
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption - Style.space(1)
               color: root.dim
@@ -567,7 +612,7 @@ Item {
         TextField {
           id: fmUrl
           Layout.fillWidth: true
-          placeholderText: "https://webdav.fastmail.com/"
+          placeholderText: "https://myfiles.fastmail.com/"
         }
 
         Button {

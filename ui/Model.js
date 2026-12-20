@@ -52,6 +52,7 @@ function tildify(path, home) {
 
 function mountStateText(d) {
   if (!d) return ""
+  if (d.mode === "sync") return d.enabled === true ? "syncing" : "sync off"
   switch (d.mountState) {
     case "mounted": return "streaming"
     case "mounting": return "connecting…"

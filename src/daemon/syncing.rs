@@ -21,10 +21,11 @@ use std::time::Duration;
 impl Daemon {
     pub fn rebuild_folders(self: &Arc<Self>) {
         let now = util::now_unix();
-        let (to_watch, to_unwatch, filters_changed_fids) = {
+        let (to_watch, to_rewatch, to_unwatch, filters_changed_fids) = {
             let mut st = self.state.lock().unwrap();
             let mut seen = HashSet::new();
             let mut to_watch = Vec::new();
+            let mut to_rewatch = Vec::new();
             let mut filters_changed_fids = Vec::new();
 
             let specs: Vec<(String, crate::config::FolderSpec)> = st
@@ -82,19 +83,28 @@ impl Daemon {
                     to_watch.push(fid);
                 } else {
                     let new_excludes = spec.excludes.unwrap_or_default();
-                    let changed = {
+                    let new_local = paths::expand(&spec.local).to_string_lossy().into_owned();
+                    let (changed, local_changed) = {
                         let f = st.folders.get_mut(&fid).unwrap();
                         f.paused = spec.paused;
                         f.label = spec.label.unwrap_or_default();
-                        if new_excludes != f.excludes {
+                        let lc = f.local != new_local;
+                        if lc {
+                            f.local = new_local;
+                        }
+                        let c = if new_excludes != f.excludes {
                             f.excludes = new_excludes;
                             true
                         } else {
                             false
-                        }
+                        };
+                        (c, lc)
                     };
                     if changed {
-                        filters_changed_fids.push(fid);
+                        filters_changed_fids.push(fid.clone());
+                    }
+                    if local_changed {
+                        to_rewatch.push(fid);
                     }
                 }
             }
@@ -105,10 +115,14 @@ impl Daemon {
                 .filter(|k| !seen.contains(*k))
                 .cloned()
                 .collect();
-            (to_watch, to_unwatch, filters_changed_fids)
+            (to_watch, to_rewatch, to_unwatch, filters_changed_fids)
         };
 
         for fid in to_watch {
+            self.watch_folder(&fid);
+        }
+        for fid in to_rewatch {
+            self.unwatch_folder(&fid);
             self.watch_folder(&fid);
         }
         for fid in filters_changed_fids {
@@ -172,7 +186,13 @@ impl Daemon {
     }
 
     pub fn sync_held_of(st: &DaemonState, f: &Folder) -> bool {
-        f.paused || st.cfg.work_offline
+        f.paused
+            || st.cfg.work_offline
+            || !st
+                .cfg
+                .remotes
+                .get(&f.remote)
+                .is_some_and(|rc| rc.is_sync() && rc.is_enabled())
     }
 
     fn folder_blocked_of(st: &DaemonState, f: &Folder) -> bool {

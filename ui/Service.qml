@@ -19,9 +19,7 @@ Item {
   property string startError: ""
   property var engine: ({ state: "starting", error: "", version: "" })
   property bool online: true
-  property string mountRoot: home + "/Cloud/Stream"
-  property string localRoot: home + "/Cloud/Sync"
-  // Shared parent of the two roots (~/Cloud): what "open the cloud folder" opens
+  // Base folder for all connected clouds, e.g. ~/Cloud/GoogleDrive, ~/Cloud/Fastmail
   property string cloudRoot: home + "/Cloud"
   property var appSettings: ({})
   property var drives: []
@@ -169,9 +167,7 @@ Item {
     // they differ. Drives and recent files always are, so their "5m ago" texts stay fresh.
     if (s.engine && _changed(s.engine, engine)) engine = s.engine
     online = s.online !== false
-    mountRoot = String(s.mountRoot || mountRoot)
-    localRoot = String(s.localRoot || localRoot)
-    cloudRoot = String(s.cloudRoot || mountRoot)
+    cloudRoot = String(s.cloudRoot || cloudRoot)
     if (s.settings && _changed(s.settings, appSettings)) appSettings = s.settings
     drives = s.drives || []
     if (s.summary && _changed(s.summary, summary)) summary = s.summary
@@ -197,6 +193,17 @@ Item {
   function setStream(remote, on, force) {
     act("stream", { remote: remote, on: on, force: force === true },
         (on ? "Connecting " : "Disconnecting ") + remote + "…")
+  }
+  function setDriveMode(remote, mode) {
+    act("set_drive", { remote: remote, mode: mode, enabled: true },
+        (mode === "sync" ? "Switching " : "Switching ") + remote + " to " + mode + "…")
+  }
+  function setDriveEnabled(remote, enabled) {
+    var on = enabled === true
+    var d = driveByName(remote)
+    var sync = d && d.mode === "sync"
+    act("set_drive", { remote: remote, enabled: on },
+        (on ? (sync ? "Syncing " : "Connecting ") : (sync ? "Stopping sync for " : "Disconnecting ")) + remote + "…")
   }
   function streamAll(on) {
     act("stream_all", { on: on }, on ? "Connecting all drives…" : "Disconnecting all drives…")
@@ -258,13 +265,13 @@ Item {
   function touch() { request("touch", {}) }
   function restartEngine() { act("restart_engine", {}, "Restarting rclone…") }
 
-  function addOAuth(name, provider, clientId, clientSecret, mountPath, stream) {
+  function addOAuth(name, provider, clientId, clientSecret, mountPath, stream, mode) {
     act("add_oauth", { name: name, provider: provider, client_id: clientId || "", client_secret: clientSecret || "",
-                       mount_path: mountPath || "", stream: stream !== false }, "")
+                       mount_path: mountPath || "", enabled: stream !== false, mode: mode || "stream" }, "")
   }
-  function addCredentials(name, provider, options, mountPath, stream) {
+  function addCredentials(name, provider, options, mountPath, stream, mode) {
     act("add_credentials", { name: name, provider: provider, options: options, mount_path: mountPath || "",
-                             stream: stream !== false }, "")
+                             enabled: stream !== false, mode: mode || "stream" }, "")
   }
   function cancelAuth() { request("cancel_auth", {}) }
   function dismissAuth() { request("dismiss_auth", {}) }

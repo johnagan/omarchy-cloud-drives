@@ -285,9 +285,9 @@ impl Daemon {
         let raw_val = args.get("value").cloned().unwrap_or(Value::Null);
         let value = config::coerce(key, &raw_val).map_err(UserError::new)?;
 
-        let (was_offline, old_local, old_points, drive_names) = {
+        let (was_offline, old_points, drive_names) = {
             let mut st = self.state.lock().unwrap();
-            if key == "mount_root" || key == "local_root" {
+            if key == "cloud_root" {
                 let root = paths::expand(value.as_str().unwrap_or(""));
                 let home = paths::expand("~");
                 if root == Path::new("/")
@@ -298,30 +298,9 @@ impl Daemon {
                 {
                     return Err(UserError::new("Pick a dedicated folder for that"));
                 }
-                let other = if key == "mount_root" {
-                    Self::local_root_of(&st)
-                } else {
-                    Self::mount_root_of(&st)
-                };
-                if paths::overlaps(&root, &other) {
-                    return Err(UserError::new(
-                        "The stream and sync folders must be separate (neither inside the other)",
-                    ));
-                }
-                if key == "mount_root" {
-                    for f in st.folders.values() {
-                        if paths::overlaps(Path::new(&f.local), &root) {
-                            return Err(UserError::new(format!(
-                                "{} (kept local) can't be inside the streaming folder",
-                                f.local
-                            )));
-                        }
-                    }
-                }
             }
 
             let was_offline = st.cfg.work_offline;
-            let old_local = Self::local_root_of(&st).to_string_lossy().into_owned();
             let old_points: Vec<(String, String)> = st
                 .drives
                 .iter()
@@ -340,11 +319,11 @@ impl Daemon {
             Self::save_cfg_locked(&st);
 
             let names: Vec<String> = st.drives.keys().cloned().collect();
-            (was_offline, old_local, old_points, names)
+            (was_offline, old_points, names)
         };
 
         let mut message = "Saved".to_string();
-        if key == "mount_root" {
+        if key == "cloud_root" {
             for (name, old) in old_points {
                 let new_pt = {
                     let st = self.state.lock().unwrap();
@@ -356,23 +335,13 @@ impl Daemon {
                     let _ = self.fs(move || fsops::remove_empty_dir(&old), 5.0).await;
                 }
             }
+            self.ensure_cloud_root().await;
             for name in drive_names {
                 let d = Arc::clone(self);
                 tokio::spawn(async move {
                     d.reconcile_drive(&name, true, false).await;
                 });
             }
-        } else if key == "local_root" {
-            let new_local = {
-                let st = self.state.lock().unwrap();
-                Self::local_root_of(&st).to_string_lossy().into_owned()
-            };
-            if old_local != new_local {
-                let _ = self
-                    .fs(move || fsops::remove_empty_dir(&old_local), 5.0)
-                    .await;
-            }
-            self.ensure_local_root().await;
         } else if key == "sync_interval_min" {
             let mins = value.as_i64().unwrap_or(5) as f64;
             let mut st = self.state.lock().unwrap();
@@ -393,37 +362,21 @@ impl Daemon {
 
     pub async fn cmd_stream(self: &Arc<Self>, args: &Value) -> Result<Value, UserError> {
         let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
-        let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
-        let (name, mounted_now, lock) = {
-            let mut st = self.state.lock().unwrap();
+        let name = {
+            let st = self.state.lock().unwrap();
             Self::need_engine_locked(&st)?;
             let name = Self::drive_name_from_args(&st, args)?;
             if on {
                 Self::need_online_locked(&st)?;
             }
-            Self::remote_cfg_mut(&mut st, &name).stream = on;
-            Self::save_cfg_locked(&st);
-            let d = st.drives.get_mut(&name).unwrap();
-            let mounted_now = d.mount_state == "mounted";
-            if on {
-                d.retry_at = 0.0;
-                d.backoff = 0.0;
-            }
-            (name, mounted_now, Arc::clone(&d.lock))
+            name
         };
-
-        if !on && mounted_now {
-            let _guard = lock.lock().await;
-            if let Err(e) = self.unmount_drive(&name, force).await {
-                let mut st = self.state.lock().unwrap();
-                Self::remote_cfg_mut(&mut st, &name).stream = true;
-                Self::save_cfg_locked(&st);
-                return Err(e);
-            }
-            return Ok(json!({ "message": format!("Stopped streaming {name}") }));
+        let mut change = json!({ "remote": name, "enabled": on });
+        if on {
+            change["mode"] = json!("stream");
         }
+        self.cmd_set_drive(&change).await?;
 
-        self.reconcile_drive(&name, true, true).await;
         let (mstate, err, err_kind, mp) = {
             let st = self.state.lock().unwrap();
             let d = &st.drives[&name];
@@ -455,22 +408,13 @@ impl Daemon {
 
     async fn cmd_stream_all(self: &Arc<Self>, args: &Value) -> Result<Value, UserError> {
         let on = args.get("on").and_then(Value::as_bool).unwrap_or(true);
-        let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
         let names = {
-            let mut st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap();
             Self::need_engine_locked(&st)?;
             if on {
                 Self::need_online_locked(&st)?;
             }
-            let names: Vec<String> = st.remotes.keys().cloned().collect();
-            for n in &names {
-                Self::remote_cfg_mut(&mut st, n).stream = on;
-                if on && let Some(d) = st.drives.get_mut(n) {
-                    d.retry_at = 0.0;
-                }
-            }
-            Self::save_cfg_locked(&st);
-            names
+            st.remotes.keys().cloned().collect::<Vec<String>>()
         };
 
         let mut handles = Vec::new();
@@ -479,7 +423,7 @@ impl Daemon {
             let n_c = n.clone();
             handles.push(tokio::spawn(async move {
                 let res = d
-                    .cmd_stream(&json!({ "remote": n_c, "on": on, "force": force }))
+                    .cmd_set_drive(&json!({ "remote": n_c, "enabled": on }))
                     .await;
                 (n_c, res)
             }));
@@ -495,7 +439,7 @@ impl Daemon {
             return Err(UserError::new(failed.join("; ")));
         }
         Ok(json!({
-            "message": if on { "Streaming all drives" } else { "Stopped streaming all drives" }
+            "message": if on { "Connected all drives" } else { "Disconnected all drives" }
         }))
     }
 
@@ -589,9 +533,14 @@ impl Daemon {
                 d.mount_state = "off".to_string();
                 d.retry_at = 0.0;
             }
-            Self::remote_cfg_mut(&mut st, &name).stream = true;
+            let rc = Self::remote_cfg_mut(&mut st, &name);
+            rc.mode = Some("stream".to_string());
+            rc.enabled = Some(true);
+            rc.stream = None;
+            rc.folders.clear();
             Self::save_cfg_locked(&st);
         }
+        self.rebuild_folders();
 
         self.reconcile_drive(&name, true, true).await;
         let (mstate, err) = {
@@ -610,9 +559,45 @@ impl Daemon {
     }
 
     async fn cmd_set_drive(self: &Arc<Self>, args: &Value) -> Result<Value, UserError> {
-        let (name, need_remount, lock) = {
+        struct DriveChange {
+            name: String,
+            new_mode: String,
+            new_enabled: bool,
+            folder_ids_to_cancel: Vec<String>,
+            need_rebuild: bool,
+            unmount_needed: bool,
+            original_mounted: bool,
+        }
+
+        let change = {
             let mut st = self.state.lock().unwrap();
             let name = Self::drive_name_from_args(&st, args)?;
+
+            let (old_mode, old_enabled) = st
+                .cfg
+                .remotes
+                .get(&name)
+                .map(|r| (r.mode().to_string(), r.is_enabled()))
+                .unwrap_or_else(|| ("stream".to_string(), false));
+
+            let mut requested_mode = old_mode.clone();
+            if let Some(mv) = args.get("mode") {
+                let m = mv.as_str().unwrap_or("").trim();
+                if m != "stream" && m != "sync" {
+                    return Err(UserError::new("Mode must be 'stream' or 'sync'"));
+                }
+                requested_mode = m.to_string();
+            }
+            let requested_enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(old_enabled);
+
+            let original_mounted = st
+                .drives
+                .get(&name)
+                .is_some_and(|d| d.mount_state == "mounted");
+            let mut need_rebuild = false;
 
             if let Some(mp_val) = args.get("mount_path") {
                 let raw = mp_val.as_str().unwrap_or("").trim().to_string();
@@ -630,6 +615,9 @@ impl Daemon {
                         ));
                     }
                     for f in st.folders.values() {
+                        if f.remote == name && f.path.is_empty() {
+                            continue;
+                        }
                         if paths::overlaps(Path::new(&f.local), &mp) {
                             return Err(UserError::new(format!(
                                 "{} (kept local) can't overlap a mount folder",
@@ -646,11 +634,31 @@ impl Daemon {
                             )));
                         }
                     }
-                    let default_mp = Self::mount_root_of(&st).join(&name);
+                    let default_mp = Self::cloud_root_of(&st).join(&name);
                     let rc = Self::remote_cfg_mut(&mut st, &name);
                     rc.mount_path = if mp == default_mp { None } else { Some(raw) };
                 } else {
                     Self::remote_cfg_mut(&mut st, &name).mount_path = None;
+                }
+                // Keep a root sync folder's local path in step with the drive path
+                let desired = Self::desired_mount_point_of(&st, &name)
+                    .to_string_lossy()
+                    .into_owned();
+                if let Some(rc) = st.cfg.remotes.get_mut(&name) {
+                    for f in &mut rc.folders {
+                        if f.path.is_empty() {
+                            f.local = desired.clone();
+                        }
+                    }
+                }
+                // Root sync folder may have moved: rebuild state/watchers below
+                if st
+                    .cfg
+                    .remotes
+                    .get(&name)
+                    .is_some_and(|rc| rc.is_sync() && !rc.folders.is_empty())
+                {
+                    need_rebuild = true;
                 }
             }
 
@@ -664,22 +672,136 @@ impl Daemon {
                 };
             }
 
+            let mode_changed = requested_mode != old_mode;
+            let mut folder_ids_to_cancel = Vec::new();
+            let mut unmount_needed = false;
+
+            if mode_changed {
+                if requested_mode == "sync" {
+                    if original_mounted {
+                        unmount_needed = true;
+                    }
+                    let has_folders = st
+                        .cfg
+                        .remotes
+                        .get(&name)
+                        .is_some_and(|r| !r.folders.is_empty());
+                    if !has_folders {
+                        let fid = config::new_id();
+                        let desired = Self::desired_mount_point_of(&st, &name)
+                            .to_string_lossy()
+                            .into_owned();
+                        Self::remote_cfg_mut(&mut st, &name)
+                            .folders
+                            .push(config::FolderSpec {
+                                id: fid,
+                                path: String::new(),
+                                local: desired,
+                                paused: false,
+                                label: None,
+                                excludes: None,
+                            });
+                        need_rebuild = true;
+                    }
+                } else {
+                    let fids: Vec<String> = st
+                        .cfg
+                        .remotes
+                        .get(&name)
+                        .map(|r| r.folders.iter().map(|f| f.id.clone()).collect())
+                        .unwrap_or_default();
+                    if !fids.is_empty() {
+                        folder_ids_to_cancel = fids;
+                        if let Some(rc) = st.cfg.remotes.get_mut(&name) {
+                            rc.folders.clear();
+                        }
+                        need_rebuild = true;
+                    }
+                }
+            }
+
+            if !requested_enabled && old_enabled {
+                if requested_mode == "stream" && original_mounted {
+                    unmount_needed = true;
+                }
+                if requested_mode == "sync" {
+                    let fids: Vec<String> = st
+                        .cfg
+                        .remotes
+                        .get(&name)
+                        .map(|r| r.folders.iter().map(|f| f.id.clone()).collect())
+                        .unwrap_or_default();
+                    for f in fids {
+                        if !folder_ids_to_cancel.contains(&f) {
+                            folder_ids_to_cancel.push(f);
+                        }
+                    }
+                }
+            }
+
+            {
+                let rc = Self::remote_cfg_mut(&mut st, &name);
+                rc.mode = Some(requested_mode.clone());
+                rc.enabled = Some(requested_enabled);
+                rc.stream = None;
+            }
+            if requested_enabled && requested_mode == "stream"
+                && let Some(d) = st.drives.get_mut(&name)
+            {
+                d.retry_at = 0.0;
+                d.backoff = 0.0;
+            }
             Self::save_cfg_locked(&st);
-            let desired = Self::desired_mount_point_of(&st, &name)
-                .to_string_lossy()
-                .into_owned();
-            let d = &st.drives[&name];
-            let remount = d.mount_state == "mounted" && d.mount_point != desired;
-            (name, remount, Arc::clone(&d.lock))
+
+            DriveChange {
+                name,
+                new_mode: requested_mode,
+                new_enabled: requested_enabled,
+                folder_ids_to_cancel,
+                need_rebuild,
+                unmount_needed,
+                original_mounted,
+            }
         };
 
-        if need_remount {
-            {
-                let _guard = lock.lock().await;
-                self.unmount_drive(&name, false).await?;
-            }
-            self.reconcile_drive(&name, true, false).await;
+        for fid in &change.folder_ids_to_cancel {
+            self.cancel_sync(fid, 30.0).await;
         }
+        if change.unmount_needed || (change.original_mounted && !change.new_enabled) {
+            let lock = self
+                .state
+                .lock()
+                .unwrap()
+                .drives
+                .get(&change.name)
+                .map(|d| Arc::clone(&d.lock));
+            if let Some(lock) = lock {
+                let _guard = lock.lock().await;
+                let _ = self.unmount_drive(&change.name, false).await;
+            }
+        }
+        if change.need_rebuild {
+            self.rebuild_folders();
+        }
+
+        if change.new_mode == "stream" && change.new_enabled {
+            self.reconcile_drive(&change.name, true, false).await;
+        } else if change.new_mode == "sync" && change.new_enabled {
+            let fids: Vec<String> = self
+                .state
+                .lock()
+                .unwrap()
+                .folders
+                .values()
+                .filter(|f| f.remote == change.name)
+                .map(|f| f.id.clone())
+                .collect();
+            for fid in fids {
+                self.ensure_watching(&fid);
+            }
+            self.wake_scheduler();
+        }
+
         self.mark();
         Ok(json!({ "message": "Saved" }))
     }

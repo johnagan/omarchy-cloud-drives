@@ -37,9 +37,8 @@ pub const DEFAULT_FILTERS: &str = "\
 - .obsidian/workspace*.json
 ";
 
-pub const SETTABLE_KEYS: [&str; 9] = [
-    "mount_root",
-    "local_root",
+pub const SETTABLE_KEYS: [&str; 8] = [
+    "cloud_root",
     "cache_max_size_gb",
     "cache_max_age",
     "cache_min_free_gb",
@@ -66,8 +65,15 @@ pub struct FolderSpec {
 pub struct RemoteConfig {
     #[serde(default)]
     pub label: Option<String>,
-    #[serde(default)]
-    pub stream: bool,
+    /// Connection mode: "stream" (default) or "sync".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Whether this connection is active (mounted in stream mode, synced in sync mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Legacy field (old pre-mode configs): true meant streamed/mounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<bool>,
     #[serde(default)]
     pub mount_path: Option<String>,
     #[serde(default)]
@@ -76,11 +82,34 @@ pub struct RemoteConfig {
     pub hidden_hints: Vec<String>,
 }
 
+impl RemoteConfig {
+    pub fn mode(&self) -> &str {
+        match self.mode.as_deref() {
+            Some("sync") => "sync",
+            _ => "stream",
+        }
+    }
+
+    pub fn is_stream(&self) -> bool {
+        self.mode() == "stream"
+    }
+
+    pub fn is_sync(&self) -> bool {
+        self.mode() == "sync"
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        if let Some(e) = self.enabled {
+            return e;
+        }
+        self.stream.unwrap_or(false)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub version: u32,
-    pub mount_root: String,
-    pub local_root: String,
+    pub cloud_root: String,
     pub cache_max_size_gb: i64,
     pub cache_max_age: String,
     pub cache_min_free_gb: i64,
@@ -95,8 +124,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: 1,
-            mount_root: "~/Cloud/Stream".to_string(),
-            local_root: "~/Cloud/Sync".to_string(),
+            cloud_root: "~/Cloud".to_string(),
             cache_max_size_gb: 20,
             cache_max_age: "720h".to_string(),
             cache_min_free_gb: 5,
@@ -112,8 +140,7 @@ impl Default for Config {
 impl Config {
     pub fn settings_json(&self) -> Map<String, Value> {
         let mut m = Map::new();
-        m.insert("mount_root".into(), Value::String(self.mount_root.clone()));
-        m.insert("local_root".into(), Value::String(self.local_root.clone()));
+        m.insert("cloud_root".into(), Value::String(self.cloud_root.clone()));
         m.insert("cache_max_size_gb".into(), Value::from(self.cache_max_size_gb));
         m.insert("cache_max_age".into(), Value::String(self.cache_max_age.clone()));
         m.insert("cache_min_free_gb".into(), Value::from(self.cache_min_free_gb));
@@ -127,8 +154,7 @@ impl Config {
     pub fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
         let coerced = coerce(key, value)?;
         match key {
-            "mount_root" => self.mount_root = coerced.as_str().unwrap().to_string(),
-            "local_root" => self.local_root = coerced.as_str().unwrap().to_string(),
+            "cloud_root" => self.cloud_root = coerced.as_str().unwrap().to_string(),
             "cache_max_size_gb" => self.cache_max_size_gb = coerced.as_i64().unwrap(),
             "cache_max_age" => self.cache_max_age = coerced.as_str().unwrap().to_string(),
             "cache_min_free_gb" => self.cache_min_free_gb = coerced.as_i64().unwrap(),
@@ -295,7 +321,7 @@ pub fn coerce(key: &str, value: &Value) -> Result<Value, String> {
             }
             Ok(Value::from(n))
         }
-        "mount_root" | "local_root" | "cache_max_age" => {
+        "cloud_root" | "cache_max_age" => {
             let text = value_to_string(value).trim().to_string();
             if text.is_empty() {
                 return Err(format!("{key} cannot be empty"));
@@ -380,7 +406,15 @@ pub fn normalize_remote_value(entry: &Value) -> RemoteConfig {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string);
-    let stream = obj.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let legacy_stream = obj.get("stream").and_then(Value::as_bool);
+    let mode_raw = obj
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(|s| match s {
+            "sync" => "sync".to_string(),
+            _ => "stream".to_string(),
+        });
+    let enabled = obj.get("enabled").and_then(Value::as_bool);
     let mount_path = obj
         .get("mount_path")
         .and_then(Value::as_str)
@@ -400,10 +434,57 @@ pub fn normalize_remote_value(entry: &Value) -> RemoteConfig {
     hidden_hints.dedup();
     RemoteConfig {
         label,
-        stream,
+        mode: mode_raw,
+        enabled,
+        stream: legacy_stream,
         mount_path,
         folders,
         hidden_hints,
+    }
+}
+
+fn tildify(path: &std::path::Path) -> String {
+    let home = paths::expand("~");
+    if let Ok(rest) = path.strip_prefix(&home) {
+        if rest.as_os_str().is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{}", rest.to_string_lossy())
+        }
+    } else {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+fn derive_cloud_root_from_legacy(map: &Map<String, Value>) -> Option<String> {
+    let mount = map
+        .get("mount_root")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let local = map
+        .get("local_root")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    match (mount, local) {
+        (Some(m), Some(l)) => {
+            let mp = paths::expand(m);
+            let lp = paths::expand(l);
+            if let (Some(mpar), Some(lpar)) = (mp.parent(), lp.parent())
+                && mpar == lpar
+            {
+                return Some(tildify(mpar));
+            }
+            mp.parent()
+                .map(tildify)
+                .or_else(|| Some("~/Cloud".to_string()))
+        }
+        (Some(m), None) | (None, Some(m)) => Some(
+            paths::expand(m)
+                .parent()
+                .map(tildify)
+                .unwrap_or_else(|| "~/Cloud".to_string()),
+        ),
+        (None, None) => None,
     }
 }
 
@@ -436,12 +517,77 @@ pub fn load() -> Result<Config, String> {
 
     let fresh = raw.is_none();
     let mut cfg = Config::default();
+    let mut changed = fresh;
     if let Some(Value::Object(map)) = raw {
+        let legacy_mount_root = map
+            .get("mount_root")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let legacy_local_root = map
+            .get("local_root")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        if !map
+            .get("cloud_root")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            if let Some(derived) = derive_cloud_root_from_legacy(&map) {
+                cfg.cloud_root = derived;
+            }
+            changed = true;
+        }
+        if map.contains_key("mount_root") || map.contains_key("local_root") {
+            changed = true;
+        }
+
         for (k, v) in map {
             if k == "remotes" {
                 if let Value::Object(rmap) = v {
                     for (rname, rval) in rmap {
-                        cfg.remotes.insert(rname, normalize_remote_value(&rval));
+                        let mut rc = normalize_remote_value(&rval);
+                        // Migrate old ~/Cloud/Sync/... folder paths to the new cloud_root layout
+                        if let Some(ref old_lr) = legacy_local_root {
+                            let old_abs = paths::expand(old_lr);
+                            let new_abs = paths::expand(&cfg.cloud_root);
+                            for fs in &mut rc.folders {
+                                let fabs = paths::expand(&fs.local);
+                                if let Ok(rest) = fabs.strip_prefix(&old_abs) {
+                                    fs.local = new_abs.join(rest).to_string_lossy().into_owned();
+                                    changed = true;
+                                }
+                            }
+                        }
+                        // Migrate old mount_path under mount_root into cloud_root
+                        if let Some(ref old_mr) = legacy_mount_root
+                            && let Some(ref mut mp) = rc.mount_path
+                        {
+                            let old_abs = paths::expand(old_mr);
+                            let fabs = paths::expand(mp);
+                            if let Ok(rest) = fabs.strip_prefix(&old_abs) {
+                                let new_abs = paths::expand(&cfg.cloud_root);
+                                *mp = new_abs.join(rest).to_string_lossy().into_owned();
+                                changed = true;
+                            }
+                        }
+                        if let Some(ref mt) = rc.mount_path {
+                            let new_abs = paths::expand(&cfg.cloud_root);
+                            if paths::expand(mt) == new_abs.join(&rname) {
+                                rc.mount_path = None;
+                                changed = true;
+                            }
+                        }
+                        if rc.mode.is_none() {
+                            rc.mode = Some("stream".to_string());
+                            changed = true;
+                        }
+                        if rc.enabled.is_none() {
+                            rc.enabled = Some(rc.stream.unwrap_or(false));
+                            changed = true;
+                        }
+                        rc.stream = None;
+                        cfg.remotes.insert(rname, rc);
                     }
                 }
             } else if is_settable(&k) {
@@ -449,7 +595,7 @@ pub fn load() -> Result<Config, String> {
             }
         }
     }
-    if fresh {
+    if changed {
         let _ = save(&cfg);
     }
     Ok(cfg)

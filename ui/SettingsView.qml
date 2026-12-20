@@ -37,8 +37,7 @@ Item {
   implicitHeight: col.implicitHeight
 
   function load() {
-    mountRootField.text = String(s.mount_root || "")
-    localRootField.text = String(s.local_root || "")
+    cloudRootField.text = String(s.cloud_root || "")
     cacheSizeField.value = Number(s.cache_max_size_gb || 20)
     intervalField.value = Number(s.sync_interval_min || 5)
     backupField.value = Number(s.backup_days || 30)
@@ -169,14 +168,14 @@ Item {
         ColumnLayout {
           Layout.fillWidth: true
           spacing: Style.space(4)
-          Label { text: "Stream drives in" }
+          Label { text: "Cloud folder" }
           RowLayout {
             Layout.fillWidth: true
             TextField {
-              id: mountRootField
+              id: cloudRootField
               Layout.fillWidth: true
-              placeholderText: "~/Cloud/Stream"
-              onAccepted: root.service.setSetting("mount_root", text.trim())
+              placeholderText: "~/Cloud"
+              onAccepted: root.service.setSetting("cloud_root", text.trim())
             }
             Button {
               text: "Save"
@@ -184,34 +183,10 @@ Item {
               fontSize: Style.font.caption
               foreground: root.foreground
               bordered: true
-              onClicked: root.service.setSetting("mount_root", mountRootField.text.trim())
+              onClicked: root.service.setSetting("cloud_root", cloudRootField.text.trim())
             }
           }
-          Hint { text: "Each drive appears here as a folder, streamed on demand: files download when you open them, and only those are cached." }
-        }
-
-        ColumnLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(4)
-          Label { text: "Sync folders kept on this device in" }
-          RowLayout {
-            Layout.fillWidth: true
-            TextField {
-              id: localRootField
-              Layout.fillWidth: true
-              placeholderText: "~/Cloud/Sync"
-              onAccepted: root.service.setSetting("local_root", text.trim())
-            }
-            Button {
-              text: "Save"
-              fontFamily: root.fontFamily
-              fontSize: Style.font.caption
-              foreground: root.foreground
-              bordered: true
-              onClicked: root.service.setSetting("local_root", localRootField.text.trim())
-            }
-          }
-          Hint { text: "Where folders you keep on this device go by default, synced both ways. Each one can also go anywhere you like." }
+          Hint { text: "Each connected cloud gets its own folder here (e.g. ~/Cloud/GoogleDrive), either streamed on demand or synced to this device." }
         }
 
         RowLayout {

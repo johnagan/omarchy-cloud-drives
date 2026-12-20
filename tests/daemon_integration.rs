@@ -15,6 +15,7 @@ fn bin() -> PathBuf {
 
 struct Sandbox {
     _dir: tempfile::TempDir,
+    home: PathBuf,
     config: PathBuf,
     state: PathBuf,
     runtime: PathBuf,
@@ -27,10 +28,12 @@ impl Sandbox {
             .prefix("cd-test-")
             .tempdir_in("/tmp")
             .unwrap();
+        let home = dir.path().join("home");
         let config = dir.path().join("cfg");
         let state = dir.path().join("st");
         let runtime = dir.path().join("rt");
         let rclone_conf = dir.path().join("rclone.conf");
+        fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&config).unwrap();
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&runtime).unwrap();
@@ -38,6 +41,7 @@ impl Sandbox {
         fs::write(&rclone_conf, "").unwrap();
         Self {
             _dir: dir,
+            home,
             config,
             state,
             runtime,
@@ -47,7 +51,8 @@ impl Sandbox {
 
     fn cmd(&self) -> Command {
         let mut c = Command::new(bin());
-        c.env("XDG_CONFIG_HOME", &self.config)
+        c.env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_STATE_HOME", &self.state)
             .env("XDG_RUNTIME_DIR", &self.runtime)
             .env("RCLONE_CONFIG", &self.rclone_conf);
@@ -61,7 +66,7 @@ fn daemon_ipc_bridge_and_google_guide() {
     // Pre-populate a Fastmail remote in rclone.conf to verify end-to-end provider detection
     fs::write(
         &sb.rclone_conf,
-        "[MyFastmail]\ntype = webdav\nurl = https://webdav.fastmail.com/\nvendor = fastmail\nuser = test@fastmail.com\n",
+        "[MyFastmail]\ntype = webdav\nurl = https://myfiles.fastmail.com/\nvendor = fastmail\nuser = test@fastmail.com\n",
     )
     .unwrap();
 
@@ -204,6 +209,149 @@ fn unsafe_runtime_dir_symlink_is_rejected() {
         err.contains("Unsafe") || err.contains("Not a directory") || err.contains("Too many levels"),
         "unexpected stderr: {err}"
     );
+}
+
+#[test]
+fn cloud_folder_layout_and_mode_switching() {
+    let sb = Sandbox::new();
+    let cfg_dir = sb.config.join("cloud-drives");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    // Legacy config using mount_root / local_root and the old stream boolean
+    let legacy = json!({
+        "version": 1,
+        "mount_root": "~/Cloud/Stream",
+        "local_root": "~/Cloud/Sync",
+        "remotes": {
+            "MyFastmail": {
+                "label": null,
+                "stream": false,
+                "mount_path": null,
+                "folders": [],
+                "hidden_hints": []
+            }
+        }
+    });
+    fs::write(
+        cfg_dir.join("config.json"),
+        serde_json::to_string_pretty(&legacy).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &sb.rclone_conf,
+        "[MyFastmail]\ntype = webdav\nurl = https://webdav.fastmail.com/\nvendor = fastmail\nuser = test@fastmail.com\n",
+    )
+    .unwrap();
+    fs::create_dir_all(sb.home.join("Cloud/Stream")).unwrap();
+    fs::create_dir_all(sb.home.join("Cloud/Sync")).unwrap();
+
+    let mut daemon = sb
+        .cmd()
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let sock = sb.runtime.join("cloud-drives").join("daemon.sock");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !sock.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(sock.exists());
+
+    // Wait for cloud_root migration and drive discovery
+    let mut migrated = false;
+    let mut expected_root = sb.home.join("Cloud").to_string_lossy().into_owned();
+    // Derive the root as the daemon reports cloudRoot (paths were expanded from ~ to HOME)
+    let wait_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < wait_deadline {
+        if let Ok(out) = sb.cmd().args(["status", "--json"]).output()
+            && out.status.success()
+            && let Ok(st) = serde_json::from_slice::<Value>(&out.stdout)
+        {
+            if let Some(cr) = st["cloudRoot"].as_str() {
+                expected_root = cr.to_string();
+            }
+            if let Some(drives) = st["drives"].as_array()
+                && let Some(d) = drives.iter().find(|d| d["name"] == "MyFastmail")
+            {
+                if d["mode"] == "stream" && d["enabled"] == false {
+                    migrated = true;
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(migrated, "legacy config was not migrated to stream mode");
+    assert_eq!(expected_root, sb.home.join("Cloud").to_string_lossy());
+
+    // Wait for ensure_cloud_root to remove the empty legacy Stream/Sync folders
+    let clean_deadline = Instant::now() + Duration::from_secs(5);
+    while (sb.home.join("Cloud/Stream").exists() || sb.home.join("Cloud/Sync").exists())
+        && Instant::now() < clean_deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!sb.home.join("Cloud/Stream").exists());
+    assert!(!sb.home.join("Cloud/Sync").exists());
+
+    // Switch to sync mode: should create a root folder at ~/Cloud/MyFastmail
+    let out = sb
+        .cmd()
+        .args(["mode", "MyFastmail", "sync"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let st: Value = serde_json::from_slice(
+        &sb.cmd().args(["status", "--json"]).output().unwrap().stdout,
+    )
+    .unwrap();
+    let d = st["drives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "MyFastmail")
+        .unwrap();
+    assert_eq!(d["mode"], "sync");
+    assert_eq!(d["enabled"], true);
+    let folders = d["folders"].as_array().unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0]["path"], "");
+    assert_eq!(
+        folders[0]["local"].as_str().unwrap(),
+        sb.home.join("Cloud/MyFastmail").to_string_lossy()
+    );
+
+    // Switch back to stream mode: sync folder is removed from config
+    let out = sb
+        .cmd()
+        .args(["mode", "MyFastmail", "stream"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let st: Value = serde_json::from_slice(
+        &sb.cmd().args(["status", "--json"]).output().unwrap().stdout,
+    )
+    .unwrap();
+    let d = st["drives"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "MyFastmail")
+        .unwrap();
+    assert_eq!(d["mode"], "stream");
+    assert!(d["folders"].as_array().unwrap().is_empty());
+
+    // Saved config uses cloud_root and no legacy Stream/Sync roots
+    let saved: Value = serde_json::from_str(&fs::read_to_string(cfg_dir.join("config.json")).unwrap()).unwrap();
+    assert!(saved.get("cloud_root").is_some());
+    assert!(saved.get("mount_root").is_none());
+    assert!(saved.get("local_root").is_none());
+
+    let _ = sb.cmd().arg("stop").output();
+    let _ = daemon.wait();
 }
 
 #[test]

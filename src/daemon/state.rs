@@ -154,7 +154,9 @@ impl Daemon {
             if d.mount_state == "mounted" {
                 mounted += 1;
             }
-            let stream_on = c.is_some_and(|rc| rc.stream);
+            let sync_mode = c.is_some_and(|rc| rc.is_sync());
+            let enabled = c.is_some_and(|rc| rc.is_enabled());
+            let stream_on = !sync_mode && enabled;
             if stream_on {
                 streaming += 1;
             }
@@ -170,6 +172,7 @@ impl Daemon {
             } else {
                 0.0
             };
+            let mode = if sync_mode { "sync" } else { "stream" };
 
             drives_json.push(json!({
                 "name": name,
@@ -179,6 +182,9 @@ impl Daemon {
                 "providerId": prov.id,
                 "glyph": prov.glyph,
                 "color": prov.color,
+                "mode": mode,
+                "sync": sync_mode,
+                "enabled": enabled,
                 "stream": stream_on,
                 "mountState": mount_state,
                 "mounted": d.mount_state == "mounted",
@@ -211,8 +217,8 @@ impl Daemon {
                 "version": st.rclone_version,
             },
             "online": st.online,
-            "mountRoot": Self::mount_root_of(st).to_string_lossy(),
-            "localRoot": Self::local_root_of(st).to_string_lossy(),
+            "mountRoot": Self::cloud_root_of(st).to_string_lossy(),
+            "localRoot": Self::cloud_root_of(st).to_string_lossy(),
             "cloudRoot": Self::cloud_root_of(st).to_string_lossy(),
             "settings": st.cfg.settings_json(),
             "drives": drives_json,
